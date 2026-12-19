@@ -62,7 +62,8 @@ export async function startGateway(routes: GatewayRoute[], port: number): Promis
       return reply(400, { message: 'Invalid request' });
     }
     const data = await collect(message);
-    return data ? reply(200, { data }) : reply(404, { message: 'Not enough attestations yet' });
+    // Hyperlane's relayer retries quickly when the body says "pending".
+    return data ? reply(200, { data }) : reply(404, { status: 'pending', message: 'Not enough attestations yet' });
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject).listen(port, '127.0.0.1', resolve);

@@ -1,0 +1,15 @@
+diff --git a/rust/main/agents/relayer/src/msg/metadata/ccip_read/mod.rs b/rust/main/agents/relayer/src/msg/metadata/ccip_read/mod.rs
+index 81b76f8..af34d4c 100644
+--- a/rust/main/agents/relayer/src/msg/metadata/ccip_read/mod.rs
++++ b/rust/main/agents/relayer/src/msg/metadata/ccip_read/mod.rs
+@@ -163,6 +163,10 @@ fn validate_ccip_url(url: &str) -> Result<Url, Box<MetadataBuildError>> {
+ }
+ 
+ fn is_public_ip(ip: IpAddr) -> bool {
++    // LOCAL TEST BUILD ONLY: allow a gateway on this machine.
++    if ip.is_loopback() {
++        return true;
++    }
+     match ip {
+         IpAddr::V4(ip) => is_public_ipv4(ip),
+         IpAddr::V6(ip) => is_public_ipv6(ip),

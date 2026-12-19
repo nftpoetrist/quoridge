@@ -1,8 +1,8 @@
 # Local Anvil chain, for development only.
 name: localsepolia
 displayName: Local Sepolia
-chainId: 31337
-domainId: 31337
+chainId: 91001
+domainId: 91001
 protocol: ethereum
 isTestnet: true
 nativeToken:

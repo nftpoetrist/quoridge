@@ -13,8 +13,8 @@ export const keyFile = (kind: 'pq' | 'ecdsa', origin: string, index: number) => 
 export const dev = privateKeyToAccount('0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80');
 
 export const chains = {
-  localsepolia: { domain: 31337, rpc: 'http://127.0.0.1:8545' },
-  localqms: { domain: 31338, rpc: 'http://127.0.0.1:8546' },
+  localsepolia: { domain: 91001, rpc: 'http://127.0.0.1:8545' },
+  localqms: { domain: 91002, rpc: 'http://127.0.0.1:8546' },
 } as const;
 export type ChainName = keyof typeof chains;
 export const pairs: [ChainName, ChainName][] = [['localsepolia', 'localqms'], ['localqms', 'localsepolia']];

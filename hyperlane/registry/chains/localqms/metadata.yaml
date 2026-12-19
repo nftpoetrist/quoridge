@@ -1,8 +1,8 @@
 # Local Anvil chain, for development only.
 name: localqms
 displayName: Local QMS
-chainId: 31338
-domainId: 31338
+chainId: 91002
+domainId: 91002
 protocol: ethereum
 isTestnet: true
 nativeToken:

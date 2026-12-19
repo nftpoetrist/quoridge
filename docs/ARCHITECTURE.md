@@ -1,6 +1,6 @@
 # Quoridge: mimari planı
 
-Durum (19 Aralık 2026): Aşama 2 tamam. Dört güvenlik kontrolü yerel iki zincirde çalışıyor ve saldırı testlerinden geçiyor. Gerçek ağlara deploy yapılmadı.
+Durum (20 Aralık 2026): Aşama 2 tamam. Dört kontrol, resmî Hyperlane validator ve relayer'ı ile yerel iki zincirde çalışıyor. Gerçek ağlara deploy yapılmadı.
 
 ## Hedef
 Sepolia ↔ QMS Testnet arasında, her transferin kanıtını gösteren, hibrit (klasik + post-quantum) imzalı test köprüsü. Yalnızca testnet; gerçek varlık taşımaz.
@@ -34,7 +34,7 @@ Kilitle-bas: likidite havuzu yok. İlk token kendi `tUSD` test token'ımız, QMS
 2. `hyperlane/`: ağ tanımları, core ve köprü yolu ayarları
 3. `attester/`: PQ imzacı (`signer.ts`), imza toplayıcı (`gateway.ts`), kurulum ve uçtan uca test
 4. `scripts/`: yerel zincirler ve kurulum
-5. Yapılacak: Hyperlane validator/relayer ajanları, `api/` (zincir ve QUBO verisi), `web/` (Next.js, wagmi, viem)
+5. Yapılacak: ajanların sunucu kurulumu, `api/` (zincir ve QUBO verisi), `web/` (Next.js, wagmi, viem)
 
 İmzacılar istek üzerine imza atmaz, yalnızca zinciri izler. Toplayıcıda anahtar yoktur, imza uyduramaz.
 
@@ -59,14 +59,21 @@ Kaynak/hedef tx, finality süresi, klasik ve PQ imzalar (tarayıcıda yeniden do
 QMS blok limiti 36M, işlem başına Osaka sınırı 16,7M. Simülasyon: `node attester/test/live-gas.ts`
 
 ## Henüz kanıtlanmayanlar
-- Yerel testte relayer ve klasik validator'ların yerine test kodu çalıştı. Resmî Hyperlane ajanları denenmedi.
+- Resmî ajanlar (`agents-v4.0.0`) yalnızca yerelde denendi. Relayer'da tek değişiklik vardı: yerel adresteki gateway'e izin (`hyperlane/agents/allow-loopback-local-test.patch`). Servisler Mac'te çalıştığı sürece testnet'te de bu yamalı sürüm kullanılacak; sunucuya taşınınca değişiklik yapılmamış resmî sürüme geçilecek.
 - İmzacı tek bir RPC'ye güvenir. Yalan söyleyen bir RPC imzacıyı yanıltabilir; imzacılar farklı RPC kullanmalı.
 - Köprü yolunun sahibi bu kontrolleri değiştirebilir. Sahip anahtarı multisig olmalı.
+
+## Gerçek kurulum için öğrenilenler
+- **Sepolia'ya kendi core kurulumumuz yapılacak.** Ortak Sepolia kurulumunun ağacında 874.596 mesaj var; validator hepsini taramak zorunda kalırdı.
+- **Değiştirilmemiş resmî relayer, gateway için herkese açık adres ister.** Yerel ve özel IP'leri reddediyor, yönlendirmeleri izlemiyor. Mac'te yama ile aşılıyor.
+- Relayer, `OffchainLookup` hatasını RPC'nin hata metninden okuyor. QMS ve denenen iki Sepolia RPC'si uygun cevap veriyor (simülasyonla ölçüldü); Anvil vermiyor, yerel testte araya çevirici konuyor. Yeni bir RPC eklerken bunu kontrol et.
+- Ajanların çalıştığı klasörde bir `config` dizini bulunmalı, boş olabilir.
+- 19480 Hyperlane'de başka bir ağa ayrılmamış. 31337 ayrılmış olduğu için yerel zincirler 91001 ve 91002.
 
 ## Açık sorular ve karar kapıları
 | Soru | Nasıl ölçülür | Olumsuzsa |
 |---|---|---|
-| Hyperlane QMS'te çalışıyor mu? (yerelde çalıştı) | Aşama 3 | Aynı 2/3 mantığıyla küçük özel kontrat |
+| Hyperlane QMS'te çalışıyor mu? (resmî ajanlarla yerelde çalıştı) | Aşama 3 | Aynı 2/3 mantığıyla küçük özel kontrat |
 | Relayer 100 blokluk log limitiyle çalışıyor mu? | Aşama 3 | dRPC anahtarı veya kendi node'umuz |
 | QMS finality kanıtı dışarı açılıyor mu? | Node API'si veya ekibe soru | Pasaport yalnızca `finalized` durumunu gösterir |
 

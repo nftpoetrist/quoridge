@@ -25,7 +25,7 @@ stop() {
 }
 
 case "${1:-}" in
-  start) start localsepolia 8545 31337 osaka; start localqms 8546 31338 osaka ;;
+  start) start localsepolia 8545 91001 osaka; start localqms 8546 91002 osaka ;;
   stop) stop localsepolia; stop localqms ;;
   *) echo "Usage: $0 start|stop" >&2; exit 1 ;;
 esac

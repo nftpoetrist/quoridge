@@ -1,6 +1,6 @@
 # QMS Network: bilgi notu
 
-Son kontrol: 19 Aralık 2026. "Ölçüldü" = bizzat sorgulandı. "Doküman" = docs.qms.finance. "Doğrulanmadı" = kullanıcının paylaştığı özetten.
+Son kontrol: 19 Aralık 2026. "Ölçüldü" = bizzat sorgulandı. "Doküman" = docs.qms.finance. "Doğrulanmadı" = paylaşılan özetten.
 
 ## Bağlantı
 | | |
@@ -41,6 +41,6 @@ Blok 169254 için yapılan kontroller:
 - Problem hash'inin nasıl hesaplandığı bilinmiyor, doğrulanmadı.
 - v1'de problemler rastgele üretiliyor; müşteri problemleri v2 ile gelecek. "Gerçek dünya problemi çözüldü" denmemeli. (doküman)
 
-## Doğrulanmadı (kullanıcının paylaştığı özet)
+## Doğrulanmadı (paylaşılan özet)
 Mainnet hedefi 2027 ilk yarı · DWF Labs 2,5M$ pre-seed · PQ smart account'lar 2027 1. çeyrek · Builder Program Cohort II son başvuru 31 Aralık 2026 (https://qms.finance/builders-program) · X: https://x.com/QMSNetwork
 Resmî köprü yok deniyor; kısa web aramasında da bulunamadı, bu kesin kanıt değil.
