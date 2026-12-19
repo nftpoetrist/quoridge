@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=../schema.json
+tokens:
+  - addressOrDenom: "0xa82fF9aFd8f496c3d6ac40E2a0F282E47488CFc9"
+    chainName: localsepolia
+    collateralAddressOrDenom: "0x322813Fd9A801c5507c9de605d63CEA4f2CE6c44"
+    connections:
+      - token: ethereum|localqms|0x84eA74d481Ee0A5332c457a4d796187F6Ba67fEB
+    decimals: 18
+    name: Quoridge Test USD
+    standard: EvmHypCollateral
+    symbol: tUSD
+    tokenType: collateral
+  - addressOrDenom: "0x84eA74d481Ee0A5332c457a4d796187F6Ba67fEB"
+    chainName: localqms
+    connections:
+      - token: ethereum|localsepolia|0xa82fF9aFd8f496c3d6ac40E2a0F282E47488CFc9
+    decimals: 18
+    name: Quoridge Test USD
+    standard: EvmHypSynthetic
+    symbol: qtUSD
+    tokenType: synthetic

@@ -1,0 +1,11 @@
+node_modules/
+out/
+cache/
+broadcast/
+.env
+.env.*
+!.env.example
+*.key
+keys/
+.local/
+.DS_Store

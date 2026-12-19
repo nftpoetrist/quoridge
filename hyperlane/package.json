@@ -1,0 +1,11 @@
+{
+  "name": "quoridge-hyperlane",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@hyperlane-xyz/core": "12.4.0"
+  }
+}
