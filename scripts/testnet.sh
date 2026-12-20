@@ -88,7 +88,7 @@ case "${1:-}" in
     mkdir -p "$RUN"
     write_plist
     scripts/testnet.sh start
-    echo "Always on: starts when you log in and after a crash. Closing the lid suspends it unless sleep is disabled, see docs/STATUS.md." ;;
+    echo "Always on: starts when you log in and after a crash. Closing the lid suspends it unless sleep is disabled." ;;
   always-off)
     if loaded; then launchctl bootout "$JOB"; fi
     rm -f "$PLIST"

@@ -50,6 +50,9 @@ Checks made for block 169254:
 - Builder Program Cohort 2 is open: https://qms.finance/builders-program
 - Source: https://qms.finance/news/testnet-2-post-quantum-security-and-the-road-to-mainnet
 
+## Exchange on QMS Testnet
+Seen in the explorer on 20 December 2026: many pool tokens named "Qwap LP" (`QWAP-LP`), the most used one with about 123,000 holders, and Wrapped QMS (`WQMS`) with about 26,000. The QMS docs do not mention Qwap. Who runs it, its contracts and the size of its pools were not checked; do that before using it.
+
 ## Unverified (shared summary)
 PQ smart accounts Q1 2027 · Builder Program Cohort 2 closes 31 December 2026 (no date on the page) · X: https://x.com/QMSNetwork
 There is said to be no official bridge; a short web search did not find one either, which is not proof.

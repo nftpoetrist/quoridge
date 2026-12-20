@@ -1,6 +1,6 @@
 # Quoridge: architecture
 
-Status (20 December 2026): Stages 0 to 3 are done; Stage 4, the site, is next. The bridge runs on the real testnets with the official Hyperlane validator and relayer and has completed real round trips with tUSD, ETH and QMS. The site only previews a transfer so far. Details are in `docs/STATUS.md`.
+Status (20 December 2026): Stages 0 to 3 are done; Stage 4, the site, is in progress. The bridge runs on the real testnets with the official Hyperlane validator and relayer and has completed real round trips with tUSD, ETH and QMS. The site sends SepoliaETH in both directions and follows each transfer; the Transfer Passport is not built.
 
 ## Goal
 A test bridge between Sepolia and QMS Testnet with hybrid (classical + post-quantum) signatures that shows the proof of every transfer. Testnet only; it carries no real assets.
@@ -50,7 +50,7 @@ The list is in `attester/src/assets.ts`. The local tests and the testnet deploym
 
 **Limit when sending (ETH and QMS):** the same daily limit is also applied on the sending side. Without it an amount above the whole limit would be locked and could never be delivered. The tUSD route was deployed before this and does not have it; the site must refuse such amounts there.
 
-**Backing:** minted tokens do not exceed the locked amount, with one exception: a Sepolia reorg deeper than 8 blocks could undo a lock that was already minted (see `docs/STATUS.md`). The vault can hold more, because anyone can send coins straight to it; those cannot be taken back.
+**Backing:** minted tokens do not exceed the locked amount, with one exception: a Sepolia reorg deeper than 8 blocks could undo a lock that was already minted. The vault can hold more, because anyone can send coins straight to it; those cannot be taken back.
 
 **Known limits of coins (ETH, QMS)**
 - A return transfer to a contract that does not accept coins cannot be delivered, and it stays stuck. The site should send only to the user's own wallet by default.
@@ -62,10 +62,25 @@ The list is in `attester/src/assets.ts`. The local tests and the testnet deploym
 2. `hyperlane/`: network definitions, core and bridge route settings
 3. `attester/`: PQ signer (`signer.ts`), signature collector (`gateway.ts`), deployment and end-to-end tests
 4. `scripts/`: local chains and deployment
-5. `web/`: the site, plain HTML and JavaScript so far. Wallet connection is to do (planned: Next.js, wagmi, viem)
+5. `web/`: the site. Vite, React, wagmi, viem and RainbowKit. See "Site and wallets"
 6. To do: server setup for the agents, `api/` (chain and QUBO data)
 
 Signers do not sign on request, they only watch the chain. The collector has no keys and cannot forge signatures.
+
+## Site and wallets
+- **Static pages.** Vite builds the bridge (`index.html`) and the docs (`docs.html`) into `web/dist`; `web/pages.ts` fills in the parts they share and the contract addresses; there is no server code and no server-side key. RPC addresses and contract addresses are read from `attester/src` and `.local/testnet` at build time, so the site cannot disagree with the bridge. The addresses end up in the built files.
+- **Wallets:** RainbowKit draws the windows, wagmi keeps the connection. Wallets are found through EIP-6963; older ones through `window.ethereum`. Connecting asks only for the address, never for a signature, and loading the page never opens the wallet.
+- **Balances** come from our own RPC list, not from the wallet. A balance that cannot be read is shown as unavailable, not as zero.
+- **Before the wallet opens** the site reads everything again: both networks, the limits, the pause switch, balances and fee, then simulates the transfer. No approval is needed and the bridge takes no fee. It sends only to the user's own address and refuses contract wallets; EIP-7702 accounts are accepted.
+- **Limits** are read from the contracts, on the sending and the receiving side, and the smaller one counts. The real ETH limit is 4.999999999999968, not 5: the contract rounds down to tokens per second.
+- **Gas limit:** the site gives the wallet 1.5 times the estimate. A message that opens a new branch of the Merkle tree costs up to 39% more on Sepolia (304,224 and 422,541 gas measured on a fork), so a plain estimate fails on chain when another message gets in first.
+- **Fee settings:** the site proposes them, because all three Sepolia RPCs suggest a tip of 2 wei and MetaMask then picked its own fee, 0.0009 SepoliaETH on 20 December 2026. The tip is the median of what the last 10 blocks paid; the maximum is twice the base fee plus the tip. The screen shows the likely cost. Max keeps twice the worst case. Afterwards MetaMask showed 0.0002, and the first real transfer paid 0.000146.
+- **"Estimated changes: unavailable" in MetaMask** comes from MetaMask's own simulation service, and a site cannot fill it in. The service supports Sepolia and simulated our transfer without an error in 9 of 9 tries; it does not support QMS Testnet.
+- **Following a transfer** uses only the two chains: receipt, 8 blocks or QMS finality, then `processedAt` in the destination Mailbox. The list is in the browser's local storage, so a reload or a closed page loses nothing. Transactions sped up or cancelled in the wallet are found by their nonce.
+- **Content security policy:** only our own files run, and the page can talk only to the four RPCs. Other sites cannot frame it; that part is an HTTP header in `web/serve.ts`, so a future host must send it too.
+- **Versions:** RainbowKit 2.2.11 requires wagmi 2, so wagmi stays at 2.19.5 although 3.x exists. Do not upgrade it alone.
+- **`npm audit`** reports 29 problems (20 December 2026). All come from five packages (`css-what`, `decode-uri-component`, `uuid`, `ws`, `zod`). The bundler's own list of packages in the built site contains none of them. Adding WalletConnect changes that, so check again then.
+- **WalletConnect (phones, QR code) is not included.** It needs a Reown project ID, its servers in the security policy, and a test that phone wallets accept QMS Testnet.
 
 ## Transfer Passport
 Origin/destination tx, finality time, classical and PQ signatures (verified again in the browser), the QUBO solution of the origin/destination QMS block and its recomputed score. QUBO is informational and does not contribute to bridge security.

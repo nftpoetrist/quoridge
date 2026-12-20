@@ -1,10 +1,40 @@
 # Quoridge
 
-Test bridge between Sepolia and QMS Testnet. In development, for testnets only.
+A test bridge between Sepolia and QMS Testnet. A transfer is delivered only after it has been signed in both ECDSA and ML-DSA-44, the post-quantum scheme that is also one half of QMS finality.
 
-- [Current status and next steps](docs/STATUS.md)
-- [Architecture](docs/ARCHITECTURE.md)
+![The bridge page with SepoliaETH on the left and qETH on the right](docs/bridge.png)
+
+**For testnets only.** Nothing here has been audited, and the ML-DSA-44 verifier is research code. Do not use it with real assets.
+
+## How it works
+
+An asset is locked on its own chain and the same amount is minted on the other one. On the way back the token is burned and the original is released. The destination chain accepts a message only if all four checks pass:
+
+| Check | Provided by |
+|---|---|
+| 2 of 3 ECDSA signatures | Hyperlane |
+| 2 of 3 ML-DSA-44 signatures | [`QuoridgePqIsm`](contracts/src/QuoridgePqIsm.sol) |
+| Daily limit, separate for each asset | Hyperlane |
+| Emergency stop, separate for each asset | Hyperlane |
+
+All ten transfers made on the two testnets so far were delivered. A transfer takes about two minutes to QMS Testnet and 32 to 85 seconds back to Sepolia.
+
+## Documentation
+
+- The site's own docs, at `/docs`: use, design, trust model, known limits, contracts and measurements
+- [Architecture](docs/ARCHITECTURE.md): design decisions, measurements and open questions
+- [Security](SECURITY.md): what is in place, what is missing and how to report a problem
 - [QMS Network notes](docs/QMS-NETWORK.md)
+
+## Repository
+
+| Folder | Content |
+|---|---|
+| `contracts/` | `QuoridgePqIsm`, the test token, their tests and the pinned ML-DSA-44 verifier |
+| `attester/` | Post-quantum signers, the gateway that collects their signatures, deployment and end-to-end tests |
+| `hyperlane/` | Network and bridge settings for Hyperlane |
+| `web/` | The site and its docs |
+| `scripts/` | Local chains, deployment and services |
 
 ## Try it locally
 
@@ -34,10 +64,15 @@ Check out the `agents-v4.0.0` tag of the Hyperlane repo, apply `hyperlane/agents
 ## Site
 
 ```bash
-node web/serve.ts   # http://localhost:4173, reachable from this computer only
+(cd attester && npm ci) && (cd web && npm ci --ignore-scripts)
+(cd web && npm run build)   # type check and build into web/dist
+node web/serve.ts           # http://localhost:4173, reachable from this computer only
+(cd web && npm test)        # needs Chrome and a build; fake wallet, no real network
+(cd web && npm run test:transfer)  # also needs Foundry and the deployment; sends on local forks only
+(cd web && npm run dev)     # while developing: http://localhost:4174
 ```
 
-The bridge form only previews a transfer; sending is not implemented yet. The font is Instrument Sans (SIL OFL 1.1, `web/public/fonts/LICENSE.txt`).
+The site sends SepoliaETH to QMS Testnet and back and follows each transfer. It needs the deployment in `.local/testnet`. The font is Instrument Sans (SIL OFL 1.1, `web/public/fonts/LICENSE.txt`).
 
 ## Real testnets
 
@@ -52,4 +87,6 @@ Turn on the computer's firewall before starting the services: the official agent
 
 Give the rehearsal a folder with a checkout of the version that is live (with `contracts` and `attester/node_modules` in it) to rehearse upgrading it.
 
-The ML-DSA verifier is unaudited research code. Do not use it with real assets.
+## License
+
+[MIT](LICENSE). Third-party code keeps its own license: the ML-DSA-44 verifier by Fireblocks (MIT), forge-std (MIT or Apache 2.0) and the font Instrument Sans (SIL OFL 1.1).
