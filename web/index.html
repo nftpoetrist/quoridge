@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c091a">
+  <meta name="color-scheme" content="dark">
+  <title>Quoridge: test bridge between Sepolia and QMS Testnet</title>
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/instrument-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/src/style.css">
+  <link rel="stylesheet" href="/src/transition.css">
+  <!-- part: transition -->
+  <script type="module" src="/src/main.tsx"></script>
+</head>
+<body>
+  <!-- part: symbols -->
+
+  <div class="stage">
+    <div class="background" aria-hidden="true">
+      <canvas id="tiles"></canvas>
+      <canvas id="grid"></canvas>
+      <div class="edges"></div>
+    </div>
+
+    <!-- src/main.tsx fills this in. -->
+    <div id="app"></div>
+  </div>
+  <div id="about"></div>
+
+  <!-- part: strip -->
+</body>
+</html>

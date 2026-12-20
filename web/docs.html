@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c091a">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="How Quoridge moves assets between Sepolia and QMS Testnet, what protects a transfer and what its users have to trust.">
+  <title>Quoridge Docs</title>
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/instrument-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/src/style.css">
+  <link rel="stylesheet" href="/src/transition.css">
+  <!-- part: transition -->
+  <link rel="stylesheet" href="/src/docs.css">
+  <script type="module" src="/src/docs.ts"></script>
+</head>
+<!-- The text is plain HTML and needs no script. The figures come from docs/ARCHITECTURE.md and from the
+     ten real transfers, read from both chains on 20 December 2026. The addresses are filled in by pages.ts. -->
+<body class="docs">
+  <!-- part: symbols -->
+
+  <header class="navbar">
+    <a class="wordmark" href="/"><img src="/logo.svg" width="35" height="30" alt="">Quoridge</a>
+    <a class="connect" href="/">Open bridge</a>
+  </header>
+
+  <div class="docs-layout">
+    <nav class="contents" aria-label="Contents">
+      <p>Start</p>
+      <a href="#overview">Overview</a>
+      <a href="#use">Use the bridge</a>
+      <p>Design</p>
+      <a href="#transfer">How a transfer works</a>
+      <a href="#signatures">Hybrid signatures</a>
+      <a href="#checks">Delivery checks</a>
+      <a href="#assets">Assets and limits</a>
+      <p>Security</p>
+      <a href="#trust">Trust model</a>
+      <a href="#limits">Known limits</a>
+      <p>Reference</p>
+      <a href="#networks">Networks</a>
+      <a href="#contracts">Contracts</a>
+      <a href="#measurements">Measurements</a>
+    </nav>
+
+    <main class="prose">
+      <section id="overview">
+        <h1>Quoridge Docs</h1>
+        <p class="lead">Quoridge is a test bridge between Sepolia and QMS Testnet. A transfer is delivered only after it has been signed in both ECDSA and ML-DSA-44.</p>
+        <p>QMS Network finalizes its blocks with a hybrid of classical and post-quantum signatures. Quoridge applies the same principle to a bridge: breaking one of the two schemes is not enough to forge the signatures a transfer needs.</p>
+        <dl class="facts-list">
+          <div><dt>Networks</dt><dd>Sepolia and QMS Testnet</dd></div>
+          <div><dt>Model</dt><dd>Lock and mint, always 1:1</dd></div>
+          <div><dt>Signatures required</dt><dd>2 of 3 ECDSA and 2 of 3 ML-DSA-44</dd></div>
+          <div><dt>Messaging</dt><dd>Hyperlane</dd></div>
+          <div><dt>Status</dt><dd>Testnet only, not audited</dd></div>
+        </dl>
+      </section>
+
+      <section id="use">
+        <h2>Use the bridge</h2>
+        <ol class="numbered">
+          <li><strong>Get test coins.</strong> Sending from Sepolia takes SepoliaETH, from the <a href="https://sepolia-faucet.pk910.de" target="_blank" rel="noopener noreferrer">Sepolia faucet</a>. Sending back also takes a little QMS for the network fee, from the <a href="https://faucet.testnet.qms.finance" target="_blank" rel="noopener noreferrer">QMS faucet</a>.</li>
+          <li><strong>Connect a wallet.</strong> The site reads your address and balances. It does not ask for a signature.</li>
+          <li><strong>Enter an amount.</strong> Balance, fee, daily limit and the state of both networks are checked before your wallet opens.</li>
+          <li><strong>Confirm once.</strong> A transfer is a single transaction, without a token approval.</li>
+          <li><strong>Follow it.</strong> The same address receives the asset on the other network. You can close the page in the meantime.</li>
+        </ol>
+        <dl class="facts-list">
+          <div><dt>Sepolia to QMS Testnet</dt><dd>About 2 minutes</dd></div>
+          <div><dt>QMS Testnet to Sepolia</dt><dd>30 to 90 seconds</dd></div>
+          <div><dt>Fees</dt><dd>The network fee only</dd></div>
+          <div><dt>Wallets</dt><dd>Browser extensions, tested with MetaMask in Chrome</dd></div>
+          <div><dt>Not supported yet</dt><dd>WalletConnect and smart contract wallets</dd></div>
+        </dl>
+        <p>If the signers or the relayer are offline, a transfer waits and is delivered once they are back.</p>
+      </section>
+
+      <section id="transfer">
+        <h2>How a transfer works</h2>
+        <p>An asset is locked on its own chain, and a token of the same amount is minted on the other one. On the way back the token is burned and the original is released. No liquidity pool or swap is involved.</p>
+        <figure class="track to-qms">
+          <figcaption>Sepolia to QMS Testnet</figcaption>
+          <ol>
+            <li><strong>Lock</strong><span>SepoliaETH goes into the vault</span></li>
+            <li><strong>Confirm</strong><span>8 blocks, about 96 seconds</span></li>
+            <li><strong>Sign</strong><span>ECDSA and ML-DSA-44</span></li>
+            <li><strong>Mint</strong><span>qETH goes to the same address</span></li>
+          </ol>
+        </figure>
+        <figure class="track to-sepolia">
+          <figcaption>QMS Testnet to Sepolia</figcaption>
+          <ol>
+            <li><strong>Burn</strong><span>qETH is destroyed</span></li>
+            <li><strong>Finalize</strong><span>QMS finality, about 30 seconds</span></li>
+            <li><strong>Sign</strong><span>ECDSA and ML-DSA-44</span></li>
+            <li><strong>Release</strong><span>SepoliaETH leaves the vault</span></li>
+          </ol>
+        </figure>
+        <p>Messages travel over Hyperlane, through contracts that Quoridge deployed on both chains. A message leaving QMS is signed once the network reports its block as <code>finalized</code>. The signers rely on that report and do not verify the finalization proof themselves.</p>
+      </section>
+
+      <section id="signatures">
+        <h2>Hybrid signatures</h2>
+        <p>Two separate groups approve each message. Both must reach their threshold, and neither can stand in for the other.</p>
+        <div class="table">
+          <table>
+            <thead><tr><td></td><th scope="col">ECDSA</th><th scope="col">ML-DSA-44</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Threshold</th><td>2 of 3</td><td>2 of 3</td></tr>
+              <tr><th scope="row">Signer</th><td>Hyperlane validator</td><td>Quoridge signer</td></tr>
+              <tr><th scope="row">Signs</th><td>Merkle root, index and message ID</td><td>Message ID and route</td></tr>
+              <tr><th scope="row">Verified by</th><td>Hyperlane multisig module</td><td><code>QuoridgePqIsm</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>ML-DSA-44 is the post-quantum scheme standardized by NIST in FIPS 204, and one half of the hybrid signature in QMS finality. Each signer signs these bytes:</p>
+        <pre tabindex="0"><code>abi.encode(
+  keccak256("QUORIDGE_PQ_ATTESTATION_V1"),
+  deploymentId,       <i>// random for every deployment</i>
+  originDomain,
+  originMailbox,
+  destinationDomain,
+  messageId
+)</code></pre>
+        <p>A signature is therefore valid for one message, on one route, in one deployment. The public keys and the threshold are fixed when the contract is deployed. Changing them takes a new contract.</p>
+        <p>A gateway collects the signatures for the relayer. It holds no keys, and the contract verifies every signature again.</p>
+      </section>
+
+      <section id="checks">
+        <h2>Delivery checks</h2>
+        <p>The destination chain runs four checks before it mints or releases anything. If one of them fails, the delivery is rejected.</p>
+        <dl class="facts-list wide">
+          <div><dt>ECDSA signatures</dt><dd>At least two of three validators signed the message.</dd></div>
+          <div><dt>ML-DSA-44 signatures</dt><dd>At least two of three post-quantum signers signed it too.</dd></div>
+          <div><dt>Daily limit</dt><dd>The amount fits into what is left of the asset's limit.</dd></div>
+          <div><dt>Emergency stop</dt><dd>Deliveries of this asset have not been halted.</dd></div>
+        </dl>
+        <p>The signatures establish that a transfer is genuine. The limit and the stop contain the damage if signers are compromised. The Hyperlane Mailbox also accepts each message only once, so a delivery cannot be repeated.</p>
+        <p>The emergency stop halts deliveries, not sending. A transfer sent while it is active waits until it is lifted.</p>
+      </section>
+
+      <section id="assets">
+        <h2>Assets and limits</h2>
+        <div class="table">
+          <table>
+            <thead><tr><th scope="col">Asset</th><th scope="col">Locked on</th><th scope="col">Minted as</th><th scope="col">Daily limit</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">SepoliaETH</th><td>Sepolia</td><td>qETH</td><td>5</td></tr>
+              <tr><th scope="row">tUSD</th><td>Sepolia</td><td>qtUSD</td><td>10,000</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The bridge page offers SepoliaETH. tUSD is a token of our own for testing and is not on the page.</p>
+        <p>The prefix q stands for Quoridge. These tokens are issued by the bridge and are not official versions of the assets they represent.</p>
+        <p>Each asset has its own vault, its own emergency stop and its own limit for each direction. A limit refills continuously over 24 hours. Starting from a full limit, up to about twice the amount can pass within one day.</p>
+      </section>
+
+      <section id="trust">
+        <h2>Trust model</h2>
+        <p>A user of the bridge relies on the following parties.</p>
+        <dl class="facts-list wide">
+          <div><dt>Signers</dt><dd>Two ECDSA and two ML-DSA-44 keys together can approve any message, within the daily limit. One operator currently runs all six signers.</dd></div>
+          <div><dt>Owner</dt><dd>Can upgrade the contracts, replace the checks, change the limits and use the emergency stop. The owner is a single ECDSA account.</dd></div>
+          <div><dt>Relayer</dt><dd>Delivers messages and pays for the gas. It can delay a transfer but cannot change one.</dd></div>
+          <div><dt>RPC providers</dt><dd>On Sepolia, two of three independent providers must agree. QMS Testnet is read through its one public RPC.</dd></div>
+        </dl>
+        <p>The site has no server of its own. It reads both chains directly and keeps your list of transfers in your browser.</p>
+      </section>
+
+      <section id="limits">
+        <h2>Known limits</h2>
+        <dl class="notes">
+          <div><dt>No external audit</dt><dd>The contracts have been tested and attacked by us, not audited. The ML-DSA-44 verifier, published by Fireblocks, is unaudited research code.</dd></div>
+          <div><dt>Classical keys remain</dt><dd>Wallets and the owner account use ECDSA. Someone able to break ECDSA could take over either, whatever the bridge itself verifies.</dd></div>
+          <div><dt>One source for QMS</dt><dd>If the public RPC of QMS Testnet returned false data, both groups of signers would be misled. A dedicated QMS node and verified finalization proofs would remove this dependency.</dd></div>
+          <div><dt>Short wait on Sepolia</dt><dd>Eight blocks are faster than full finality. A deeper reorganization could leave minted tokens without backing. The daily limit bounds the loss.</dd></div>
+          <div><dt>Testnet resets</dt><dd>QMS Testnet can be reset at any time. qETH would disappear, while the SepoliaETH behind it stays locked.</dd></div>
+          <div><dt>One machine</dt><dd>The signers and the relayer share one computer. An outage delays transfers but does not lose them.</dd></div>
+        </dl>
+      </section>
+
+      <section id="networks">
+        <h2>Networks</h2>
+        <div class="table">
+          <table>
+            <thead><tr><td></td><th scope="col">Sepolia</th><th scope="col">QMS Testnet</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Chain ID</th><td>11155111</td><td>19480</td></tr>
+              <tr><th scope="row">Coin</th><td>SepoliaETH</td><td>QMS</td></tr>
+              <tr><th scope="row">Signed after</th><td>8 blocks</td><td>Finality</td></tr>
+              <tr><th scope="row">Explorer</th><td><a href="https://sepolia.etherscan.io" target="_blank" rel="noopener noreferrer">sepolia.etherscan.io</a></td><td><a href="https://testnet.qmsscan.io" target="_blank" rel="noopener noreferrer">testnet.qmsscan.io</a></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The RPC address of QMS Testnet is <code>https://rpc.testnet.qms.finance</code>. The site offers to add the network if your wallet does not know it.</p>
+      </section>
+
+      <section id="contracts">
+        <h2>Contracts</h2>
+        <!-- contracts -->
+        <p>The source code of <code>QuoridgePqIsm</code> is verified on Sourcify for Sepolia and on QMSScan for QMS Testnet.</p>
+      </section>
+
+      <section id="measurements">
+        <h2>Measurements</h2>
+        <p>Taken from the ten transfers between the two testnets up to 20 December 2026. All ten were delivered.</p>
+        <div class="table">
+          <table>
+            <thead><tr><td></td><th scope="col">To QMS Testnet</th><th scope="col">To Sepolia</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Time, block to block</th><td>107 to 131 s</td><td>32 to 85 s</td></tr>
+              <tr><th scope="row">Gas to send ETH</th><td>296,810</td><td>169,378 to 174,166</td></tr>
+              <tr><th scope="row">Gas to deliver</th><td>2.81M to 2.85M</td><td>3.01M to 3.21M</td></tr>
+              <tr><th scope="row">One ML-DSA-44 verification</th><td>1,339,552 gas</td><td>1,335,318 gas</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The times to QMS Testnet leave out the first transfer, which waited for full finality on Sepolia and took 926 seconds. The cost of one verification was simulated on each live network.</p>
+      </section>
+
+      <p class="updated">Last updated 20 December 2026</p>
+    </main>
+  </div>
+
+  <!-- part: strip -->
+</body>
+</html>

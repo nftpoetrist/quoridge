@@ -1,0 +1,365 @@
+// Tests the built site in Chrome with a fake wallet and fake RPC answers. No real network, no keys.
+// Run: npm run build && npm test   (add a folder to save screenshots)
+import { spawn } from 'node:child_process';
+import { request } from 'node:http';
+import { decodeFunctionData, encodeFunctionResult, multicall3Abi, parseAbi, toHex, type Address, type Hex } from 'viem';
+import { installWallet } from './fake-wallet.ts';
+import { chromium, type BrowserContext, type Page } from 'playwright-core';
+
+const port = 4190;
+const url = `http://localhost:${port}/`;
+const shots = process.argv[2];
+const A = '0x1111111111111111111111111111111111111111';
+const B = '0x2222222222222222222222222222222222222222';
+const SEPOLIA = '0xaa36a7';
+const QMS = '0x4c18';
+
+interface Options {
+  chain?: string; known?: string[]; kind?: 'eip6963' | 'legacy' | 'two' | 'none';
+  /** Broken RPC hosts. */
+  down?: RegExp;
+}
+
+const ETH = 1_234_567_890_000_000_000n; // 1.23456789
+const QETH = 600_000_000_000_000n; // 0.0006
+const LIMIT = 4_999_999_999_999_968_000n; // what the real contracts hold instead of 5
+// Made-up contracts: a hook with a limit, and a security module with a limit and a pause switch.
+const at = (n: number) => `0x${String(n).padStart(40, '0')}` as Address;
+const abi = parseAbi([
+  'function hook() view returns (address)', 'function hooks(bytes) view returns (address[])', 'function hookType() view returns (uint8)',
+  'function interchainSecurityModule() view returns (address)', 'function modulesAndThreshold(bytes) view returns (address[], uint8)',
+  'function calculateCurrentLevel() view returns (uint256)', 'function maxCapacity() view returns (uint256)', 'function paused() view returns (bool)',
+  'function balanceOf(address) view returns (uint256)', 'function getEthBalance(address) view returns (uint256)',
+]);
+function contract(to: string, data: Hex): Hex | undefined {
+  if (data.startsWith('0x82ad56cb')) { // wagmi bundles reads on Sepolia through Multicall3
+    const { args } = decodeFunctionData({ abi: multicall3Abi, data });
+    return encodeFunctionResult({ abi: multicall3Abi, functionName: 'aggregate3', result: (args![0] as unknown as { target: Address; callData: Hex }[]).map((c) => {
+      const returnData = contract(c.target, c.callData);
+      return { success: !!returnData, returnData: returnData ?? '0x' };
+    }) });
+  }
+  const { functionName } = decodeFunctionData({ abi, data });
+  const limit = to.endsWith('2') || to.endsWith('4');
+  const result = {
+    hook: at(1), hooks: [at(2), at(3)], hookType: limit ? 10 : 3, interchainSecurityModule: at(9), modulesAndThreshold: [[at(4), at(5), at(6)], 3],
+    calculateCurrentLevel: limit ? LIMIT : undefined, maxCapacity: LIMIT, paused: to.endsWith('5') ? false : undefined, balanceOf: QETH, getEthBalance: ETH,
+  }[functionName];
+  return result === undefined ? undefined : encodeFunctionResult({ abi, functionName, result } as any);
+}
+function answer(body: { method: string; id: number; params: any[] }, qms: boolean) {
+  const answers: Record<string, () => unknown> = {
+    eth_chainId: () => (qms ? QMS : SEPOLIA), eth_blockNumber: () => '0x10', eth_getBalance: () => toHex(ETH), eth_estimateGas: () => toHex(300_000),
+    eth_gasPrice: () => toHex(1_000_000_000), eth_feeHistory: () => ({ oldestBlock: '0x7', baseFeePerGas: ['0x3b9aca00', '0x3b9aca00'], gasUsedRatio: [0.5], reward: [['0x3b9aca00']] }), eth_call: () => contract(body.params[0].to, body.params[0].data),
+    eth_getBlockByNumber: () => ({ number: '0x10', baseFeePerGas: toHex(1_000_000_000), transactions: [], timestamp: '0x1' }),
+  };
+  const result = answers[body.method]?.();
+  if (result !== undefined) return { jsonrpc: '2.0', id: body.id, result };
+  return { jsonrpc: '2.0', id: body.id, error: body.method === 'eth_call' ? { code: 3, message: 'execution reverted', data: '0x' } : { code: -32601, message: `not faked: ${body.method}` } };
+}
+
+let failed = 0;
+const lines: string[] = [];
+const browser = await chromium.launch({ channel: 'chrome' });
+const server = spawn(process.execPath, [new URL('../serve.ts', import.meta.url).pathname.replaceAll('%20', ' ')], { env: { ...process.env, PORT: String(port) }, stdio: ['ignore', 'pipe', 'inherit'] });
+await new Promise((resolve) => server.stdout.once('data', resolve));
+
+async function test(name: string, options: Options, run: (page: Page, is: (what: string, ok: unknown) => void, context: BrowserContext) => Promise<void>) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  const problems: string[] = [];
+  const is = (what: string, ok: unknown) => { if (!ok) problems.push(what); };
+  const hosts = new Set<string>();
+  page.on('request', (request) => { if (request.url().startsWith('http')) hosts.add(new URL(request.url()).hostname); });
+  page.on('pageerror', (error) => problems.push(`page error: ${error.message}`));
+  page.on('console', (message) => { if (message.type() === 'error' && !options.down) problems.push(`console: ${message.text()}`); });
+  await context.route((target) => target.hostname !== 'localhost', async (route) => {
+    const host = new URL(route.request().url()).hostname;
+    if (options.down?.test(host)) return route.abort();
+    const body = route.request().postDataJSON();
+    const qms = host.includes('qms');
+    await route.fulfill({ json: Array.isArray(body) ? body.map((b) => answer(b, qms)) : answer(body, qms), headers: { 'access-control-allow-origin': '*' } });
+  });
+  await page.addInitScript(installWallet, { chain: options.chain ?? SEPOLIA, known: options.known ?? ['0x1', SEPOLIA], kind: options.kind ?? 'eip6963', A });
+  try {
+    await page.goto(url);
+    await run(page, is, context);
+    const used = await calls(page);
+    const asks = used.filter((call) => /sign|send/i.test(call));
+    is(`asked the wallet for ${asks}`, !asks.length);
+    const foreign = [...hosts].filter((host) => !/^(localhost|rpc\.testnet\.qms\.finance|ethereum-sepolia-rpc\.publicnode\.com|sepolia\.drpc\.org|sepolia\.gateway\.tenderly\.co)$/.test(host));
+    is(`talked to ${foreign}`, !foreign.length);
+  } catch (error) {
+    problems.push(String(error).split('\n').slice(0, 4).join(' '));
+  }
+  if (problems.length) failed++;
+  lines.push(`${problems.length ? 'FAIL' : 'ok  '} ${name}${problems.map((p) => `\n       ${p}`).join('')}`);
+  await context.close();
+}
+
+const submit = (page: Page) => page.locator('.submit');
+const wait = (page: Page, text: string) => page.locator('.submit', { hasText: text }).waitFor();
+const note = (page: Page, text: string) => page.locator('#note', { hasText: text }).waitFor();
+const calls = (page: Page): Promise<string[]> => page.evaluate(() => (window as any).fake.state.calls.map((call: any) => call.method));
+const balance = (page: Page, text: string) => page.locator('.amount-head span', { hasText: text }).waitFor();
+const shot = async (page: Page, name: string) => { if (shots) { await page.waitForTimeout(400); await page.screenshot({ path: `${shots}/${name}.png` }); } };
+async function connect(page: Page, wallet = 'Fake One') {
+  await submit(page).click();
+  await page.getByRole('dialog').getByText(wallet).first().click();
+}
+
+await Promise.all([
+  test('no wallet: says so and opens no window', { kind: 'none' }, async (page, is) => {
+    await page.locator('.connect').click();
+    await note(page, 'No wallet found');
+    is('an empty window opened', await page.getByRole('dialog').count() === 0);
+    await shot(page, 'no-wallet');
+  }),
+  test('loading the page does not open the wallet', {}, async (page, is) => {
+    await wait(page, 'Connect wallet');
+    await page.waitForTimeout(500);
+    is('the wallet was opened', !(await calls(page)).some((m) => /request/i.test(m)));
+  }),
+  test('connect, balance and amounts', {}, async (page, is) => {
+    await page.locator('.connect').click();
+    await page.getByRole('dialog').waitFor();
+    await shot(page, 'choose');
+    await page.getByRole('dialog').getByText('Fake One').first().click();
+    await balance(page, 'Balance 1.23456');
+    is('address is not shown', (await page.locator('.account').textContent()) === '0x1111…1111');
+    await wait(page, 'Enter an amount');
+    is('button is open without an amount', await submit(page).isDisabled());
+    await page.fill('#amount', '1.2');
+    await note(page, 'You receive 1.2 qETH');
+    await page.locator('.submit:enabled', { hasText: 'Bridge' }).waitFor();
+    await shot(page, 'connected');
+    await page.fill('#amount', '1.24');
+    await note(page, 'You do not have enough SepoliaETH');
+    await page.fill('#amount', '5.000000000000000001');
+    await note(page, 'You can send up to 4.99999 SepoliaETH per day');
+    await page.fill('#amount', '');
+    await page.locator('#amount').pressSequentially('1a,5e');
+    is('letters were accepted', (await page.inputValue('#amount')) === '1.5');
+    await page.fill('#amount', '.');
+    await note(page, '1 SepoliaETH = 1 qETH');
+  }),
+  test('declining to connect leaves the site disconnected', {}, async (page, is) => {
+    await page.evaluate(() => { const f = (window as any).fake; f.reject = { eth_requestAccounts: 4001, wallet_requestPermissions: 4001 }; });
+    await connect(page);
+    await page.getByRole('dialog').getByRole('button', { name: /retry/i }).waitFor();
+    is('connected anyway', await page.locator('.account').count() === 0);
+    await page.evaluate(() => { (window as any).fake.reject = {}; });
+    await page.getByRole('dialog').getByRole('button', { name: /retry/i }).click();
+    await page.locator('.account').waitFor();
+  }),
+  test('a wallet on another network is asked to use Sepolia', { chain: '0x1' }, async (page) => {
+    await connect(page);
+    await wait(page, 'Enter an amount');
+  }),
+  test('QMS is added to a wallet that does not know it', {}, async (page, is) => {
+    await connect(page);
+    await balance(page, '1.23456');
+    await page.getByRole('button', { name: 'Reverse direction' }).click();
+    await balance(page, 'Balance 0.0006');
+    await wait(page, 'Switch to QMS Testnet');
+    await shot(page, 'switch');
+    await submit(page).click();
+    await wait(page, 'Enter an amount');
+    const added = await page.evaluate(() => (window as any).fake.state.calls.find((call: any) => call.method === 'wallet_addEthereumChain').params[0]);
+    is(`wrong network details ${JSON.stringify(added)}`, added.chainId === QMS && added.nativeCurrency.symbol === 'QMS' && added.nativeCurrency.decimals === 18
+      && added.rpcUrls[0] === 'https://rpc.testnet.qms.finance' && added.blockExplorerUrls[0] === 'https://testnet.qmsscan.io');
+  }),
+  test('declining the network change is explained', { known: [SEPOLIA, QMS] }, async (page) => {
+    await connect(page);
+    await page.locator('.account').waitFor();
+    await page.getByRole('button', { name: 'Reverse direction' }).click();
+    await page.evaluate(() => { (window as any).fake.reject = { wallet_switchEthereumChain: 4001 }; });
+    await submit(page).click();
+    await note(page, 'You declined the request');
+    await page.evaluate(() => { (window as any).fake.reject = { wallet_switchEthereumChain: -32002 }; });
+    await submit(page).click();
+    await note(page, 'already has an open request');
+    await page.evaluate(() => { (window as any).fake.reject = {}; });
+    await submit(page).click();
+    await note(page, '1 qETH = 1 SepoliaETH');
+  }),
+  test('changes made inside the wallet are followed', { known: ['0x1', SEPOLIA] }, async (page) => {
+    await connect(page);
+    await page.locator('.account').waitFor();
+    await page.evaluate((b) => { const f = (window as any).fake; f.state.accounts = [b]; f.save(); f.emit('accountsChanged', [b]); }, B);
+    await page.locator('.account', { hasText: '0x2222…2222' }).waitFor();
+    await page.evaluate(() => { const f = (window as any).fake; f.state.chain = '0x1'; f.save(); f.emit('chainChanged', '0x1'); });
+    await wait(page, 'Switch to Sepolia');
+    await page.evaluate(() => { const f = (window as any).fake; f.state.allowed = false; f.save(); f.emit('accountsChanged', []); }); // locked
+    await wait(page, 'Connect wallet');
+  }),
+  test('reload keeps the connection silently, disconnect ends it', {}, async (page, is) => {
+    await connect(page);
+    await page.locator('.account').waitFor();
+    await page.evaluate(() => { const f = (window as any).fake; f.state.calls = []; f.save(); });
+    await page.reload();
+    await page.locator('.account').waitFor();
+    is('the wallet was opened on reload', !(await calls(page)).some((m) => /request/i.test(m)));
+    await page.locator('.account').click();
+    await page.getByRole('dialog').waitFor();
+    await shot(page, 'account');
+    await page.getByRole('dialog').getByRole('button', { name: /disconnect/i }).click();
+    await wait(page, 'Connect wallet');
+    await page.reload();
+    await wait(page, 'Connect wallet');
+    await page.waitForTimeout(500);
+    is('connected again by itself', await page.locator('.account').count() === 0);
+  }),
+  test('an old wallet without EIP-6963 works', { kind: 'legacy' }, async (page) => {
+    await connect(page, 'Browser Wallet');
+    await page.locator('.account').waitFor();
+  }),
+  test('two wallets are both offered', { kind: 'two' }, async (page, is) => {
+    await submit(page).click();
+    await page.getByRole('dialog').getByText('Fake Two').first().waitFor();
+    is('first wallet is missing', await page.getByRole('dialog').getByText('Fake One').count() > 0);
+    is('extra Browser Wallet', await page.getByRole('dialog').getByText('Browser Wallet').count() === 0);
+  }),
+  test('one dead Sepolia RPC does not hide the balance', { down: /publicnode/ }, async (page) => {
+    await connect(page);
+    await balance(page, '1.23456');
+  }),
+  test('a balance that cannot be read is not shown as zero', { down: /./ }, async (page) => {
+    page.setDefaultTimeout(45_000);
+    await connect(page);
+    await balance(page, 'Balance unavailable');
+  }),
+  test('the faucet button offers both networks', {}, async (page, is) => {
+    const button = page.getByRole('button', { name: 'Faucet', exact: true });
+    const links = page.locator('#faucets a');
+    is('the list is open from the start', !(await links.first().isVisible()));
+    await button.click();
+    is('wrong faucets', String(await links.evaluateAll((all) => all.map((a) => (a as HTMLAnchorElement).href))) === 'https://sepolia-faucet.pk910.de/,https://faucet.testnet.qms.finance/');
+    await links.last().click({ trial: true }); // nothing covers it
+    await shot(page, 'faucets');
+    await page.keyboard.press('Escape');
+    is('Escape does not close it', !(await links.first().isVisible()));
+    await button.click();
+    await page.locator('#note').click();
+    is('a click elsewhere does not close it', !(await links.first().isVisible()));
+  }),
+  test('the strip with the QMS links stays in view', {}, async (page, is) => {
+    const strip = page.locator('.strip');
+    const links = await strip.locator('a').evaluateAll((all) => all.map((a) => (a as HTMLAnchorElement).href));
+    is(`wrong links ${links}`, String(links) === 'https://docs.qms.finance/,https://x.com/QMSnetwork,https://discord.com/invite/qmsnetwork');
+    for (const y of [0, 900, 1e6]) {
+      await page.evaluate((top) => scrollTo({ top, behavior: 'instant' }), y);
+      is(`it moved at ${y}`, (await strip.boundingBox())!.y === 800 - 44);
+      await strip.locator('a').first().click({ trial: true }); // nothing covers it
+    }
+    is('it covers the end of the page', await page.locator('.limits').evaluate((e) => e.getBoundingClientRect().bottom) < 756);
+    await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }));
+    await page.locator('.connect').click();
+    await page.getByRole('dialog').waitFor();
+    is('it lies over the wallet window', await page.evaluate(() => !document.elementFromPoint(640, 780)?.closest('.strip')));
+  }),
+  test('About is below the bridge, and its button scrolls there', {}, async (page, is, context) => {
+    await connect(page);
+    await balance(page, '1.23456');
+    await page.fill('#amount', '1.2');
+    const title = page.getByRole('heading', { name: 'Two kinds of signatures' });
+    const top = () => page.locator('#about').evaluate((e) => Math.round(e.getBoundingClientRect().top));
+    const start = await page.evaluate(() => ({ scrolled: scrollY, top: document.getElementById('about')!.getBoundingClientRect().top }));
+    is(`it does not start below the first screen: ${JSON.stringify(start)}`, start.top + start.scrolled >= 800);
+    await shot(page, 'bridge');
+    await page.getByRole('link', { name: 'About' }).click();
+    await page.waitForFunction(() => Math.abs(document.getElementById('about')!.getBoundingClientRect().top) < 2);
+    is('the title is not visible', await title.isVisible());
+    is('it left the page', new URL(page.url()).pathname === '/');
+    await shot(page, 'about');
+    is('the amount was lost', await page.inputValue('#amount') === '1.2');
+    is('the wallet was lost', (await page.locator('.account').textContent()) === '0x1111…1111');
+    const direct = await context.newPage();
+    await direct.goto(`${url}#about`);
+    await direct.waitForFunction(() => Math.abs(document.getElementById('about')!.getBoundingClientRect().top) < 2);
+  }),
+  test('the ripple of the opening runs once, ends, and stays away after the docs or with reduced motion', {}, async (page, is) => {
+    const lit = () => page.evaluate(() => {
+      const canvas = document.getElementById('tiles') as HTMLCanvasElement;
+      return canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data.some((value) => value > 0);
+    });
+    await page.reload();
+    await page.waitForTimeout(700);
+    is('there is no ripple', await lit());
+    await page.waitForTimeout(4000);
+    is('the ripple does not end', !(await lit()));
+    await page.getByRole('link', { name: 'Docs', exact: true }).click();
+    await page.getByRole('link', { name: 'Open bridge' }).click();
+    await page.locator('.card').waitFor();
+    await page.waitForTimeout(700);
+    is('it plays again after the docs', !(await lit()));
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.reload();
+    await page.waitForTimeout(700);
+    is('it ignores reduced motion', !(await lit()));
+  }),
+  test('moving between the bridge and the docs is animated and never shows an empty page', {}, async (page, is) => {
+    await page.addInitScript(() => addEventListener('pagereveal', (event) => {
+      (window as any).first = { animated: !!(event as any).viewTransition, ready: !!document.querySelector('.card, .prose'), navbar: !!document.querySelector('.navbar') };
+    }));
+    for (const [link, target] of [['Docs', '.prose'], ['Open bridge', '.card'], ['Docs', '.prose'], ['Open bridge', '.card']] as const) {
+      await page.getByRole('link', { name: link, exact: true }).click();
+      await page.locator(target).waitFor();
+      const first = await (await page.waitForFunction(() => (window as any).first)).jsonValue(); // set with the first frame
+      is(`first frame after ${link}: ${JSON.stringify(first)}`, first?.animated && first.ready && first.navbar);
+      await page.waitForTimeout(500);
+    }
+  }),
+  test('the docs open from the navbar, and every entry leads to its section', {}, async (page, is, context) => {
+    await page.getByRole('link', { name: 'Docs', exact: true }).click();
+    await page.getByRole('heading', { name: 'Quoridge Docs' }).waitFor();
+    const entries = page.locator('.contents a');
+    const sections = await page.locator('.prose section').evaluateAll((all) => all.map((s) => `#${s.id}`));
+    is('contents and sections differ', String(await entries.evaluateAll((all) => all.map((a) => (a as HTMLAnchorElement).hash))) === String(sections));
+    for (const id of ['#trust', '#measurements', '#overview']) {
+      await page.locator(`.contents a[href="${id}"]`).click();
+      await page.locator(`.contents a[href="${id}"][aria-current]`).waitFor();
+      is(`${id} is not in view`, await page.locator(`${id} :is(h1, h2)`).evaluate((h) => { const { top, bottom } = h.getBoundingClientRect(); return top < innerHeight && bottom > 0; }));
+    }
+    is('a placeholder was not filled in', !/<!-- (part|contracts)/.test(await page.content()));
+    const addresses = await page.locator('.addresses a').evaluateAll((all) => all.map((a) => (a as HTMLAnchorElement).href));
+    is(`wrong address links ${addresses}`, addresses.length === 6 && new Set(addresses).size === 6
+      && addresses.every((href, i) => href.startsWith(i < 3 ? 'https://sepolia.etherscan.io/address/0x' : 'https://testnet.qmsscan.io/address/0x')));
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.locator('.copy').first().click();
+    await page.locator('.copy.copied').waitFor();
+    is('wrong address copied', addresses[0]!.endsWith(await page.evaluate(() => navigator.clipboard.readText())));
+    await shot(page, 'docs');
+    for (const width of [320, 375, 768, 1023]) {
+      await page.setViewportSize({ width, height: 800 });
+      is(`too wide at ${width}`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
+    is('/docs does not work', (await page.request.get(`${url}docs`)).status() === 200);
+    await page.getByRole('link', { name: 'Open bridge' }).click();
+    await wait(page, 'Connect wallet');
+  }),
+  test('other pages cannot frame the site, and paths stay inside dist', {}, async (page, is) => {
+    const response = await page.request.get(url);
+    is('no frame protection', response.headers()['content-security-policy']?.includes("frame-ancestors 'none'"));
+    for (const path of ['..%2fserve.ts', '%2e%2e/package.json', 'package.json', 'assets']) {
+      is(`${path} is served`, (await page.request.get(url + path)).status() === 404);
+    }
+    // Sent as they are: a browser or fetch would clean these up first.
+    const raw = (path: string) => new Promise<unknown>((resolve) => {
+      request({ port, host: '127.0.0.1', path }, (reply) => { reply.resume(); resolve(reply.statusCode); }).on('error', (e) => resolve(e.message)).end();
+    });
+    for (const path of ['//', '//[', '/../serve.ts', '/../../.gitignore', '/%', '/%00.js', 'http://']) {
+      const status = await raw(path);
+      is(`${path} answered ${status}`, status === 404);
+    }
+    is('the server stopped', await raw('/') === 200);
+    await wait(page, 'Connect wallet');
+  }),
+]);
+
+console.log(lines.join('\n'));
+console.log(`${lines.length - failed}/${lines.length} passed`);
+server.kill();
+await browser.close();
+process.exit(failed ? 1 : 0);

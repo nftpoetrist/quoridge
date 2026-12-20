@@ -1,10 +1,16 @@
 // One grid across the whole page: the left half is blue for Sepolia, the right half violet
 // for QMS, with a clear line between them. The bridge card is centered on that line.
-// Tiles glow only near the pointer.
+// When the site opens, one ripple runs outward from behind the card, each half in its own color.
+// After that, tiles glow only near the pointer.
+import { fromDocs } from "./arrival.ts";
+
 const TILE = 64; // px
 const RADIUS = 200; // reach of the pointer, px
 const EASE_MS = 70;
 const SETTLED = 0.005;
+// The opening, from the middle to the corners.
+const OPENING_MS = 2600;
+const RIPPLE_WIDTH = 300; // px
 
 const stage = document.querySelector(".stage");
 const layers = ["tiles", "grid"].map((id) => document.getElementById(id));
@@ -24,6 +30,8 @@ let tiles = [];
 let pointer = null;
 let frame = 0;
 let lastTime = 0;
+let farthest = 0;
+let opening = fromDocs ? OPENING_MS : 0;
 
 function layout() {
   ({ width, height } = stage.getBoundingClientRect());
@@ -37,10 +45,12 @@ function layout() {
   // A grid line runs through the exact middle, so no tile is half blue and half violet.
   const middle = Math.round(width / 2) + 0.5;
   const left = middle - Math.ceil(middle / TILE) * TILE;
+  farthest = Math.hypot(width / 2, height / 2);
   tiles = [];
   for (let x = left; x < width; x += TILE) {
     for (let y = 0.5; y < height; y += TILE) {
-      tiles.push({ x, y, side: x < middle ? 0 : 1, level: 0 });
+      const fromMiddle = Math.hypot(x + TILE / 2 - middle, y + TILE / 2 - height / 2);
+      tiles.push({ x, y, side: x < middle ? 0 : 1, level: 0, fromMiddle });
     }
   }
   drawGrid(left, middle);
@@ -84,11 +94,20 @@ function drawGrid(left, middle) {
   ctx.fillRect(middle, 0, 1.5, height);
 }
 
+/** How bright the ripple makes a tile right now. It rises and falls softly and fades on its way out. */
+function ripple(fromMiddle) {
+  const progress = opening / OPENING_MS;
+  const behind = (progress * (farthest + RIPPLE_WIDTH) - fromMiddle) / RIPPLE_WIDTH;
+  return behind > 0 && behind < 1 ? Math.sin(Math.PI * behind) ** 2 * (1 - 0.4 * progress) : 0;
+}
+
 function draw(now) {
   const elapsed = lastTime ? Math.min(now - lastTime, 50) : 1000 / 60;
   lastTime = now;
   const ease = 1 - Math.exp(-elapsed / EASE_MS);
-  let moving = false;
+  // Counted in drawn time, so a busy start delays the ripple instead of skipping a part of it.
+  opening = Math.min(opening + elapsed, OPENING_MS);
+  let moving = opening < OPENING_MS;
   tilesCtx.clearRect(0, 0, width, height);
   for (const tile of tiles) {
     const distance = pointer
@@ -97,12 +116,14 @@ function draw(now) {
     const target = Math.max(0, 1 - distance / RADIUS) ** 2;
     tile.level += (target - tile.level) * ease;
     if (Math.abs(target - tile.level) > SETTLED) moving = true;
-    if (tile.level <= SETTLED) continue;
-    tilesCtx.fillStyle = tileColors[tile.side][Math.round(35 * tile.level)];
-    tilesCtx.globalAlpha = 0.1 + 0.45 * tile.level;
+    const wave = opening < OPENING_MS ? ripple(tile.fromMiddle) : 0;
+    const level = Math.max(tile.level, wave);
+    if (level <= SETTLED) continue;
+    tilesCtx.fillStyle = tileColors[tile.side][Math.round(35 * level)];
+    tilesCtx.globalAlpha = 0.1 + Math.max(0.45 * tile.level, 0.85 * wave);
     tilesCtx.fillRect(tile.x, tile.y, TILE, TILE);
   }
-  // Nothing runs while the pointer rests.
+  // Nothing runs after the opening while the pointer rests.
   frame = moving ? requestAnimationFrame(draw) : 0;
   if (!moving) lastTime = 0;
 }

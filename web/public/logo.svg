@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 451 392">
+  <!-- The color steps at the bridge line, as in the original artwork. -->
+  <linearGradient id="q" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="100" y2="466">
+    <stop offset="0" stop-color="#cda6ff" />
+    <stop offset=".474" stop-color="#945fff" />
+    <stop offset=".474" stop-color="#8049ff" />
+    <stop offset="1" stop-color="#5a22f0" />
+  </linearGradient>
+  <path stroke="#d3b0ff" stroke-width="16" d="M77 215 345 158" />
+  <path fill="url(#q)" d="M404.7 316.9A9 9 0 0 0 420.0 310.5L420.0 118.0A118 118 0 0 0 302.0 0.0L118.0 0.0A118 118 0 0 0 0.0 118.0L0.0 270.0A118 118 0 0 0 118.0 388.0L293.7 388.0A9 9 0 0 0 300.2 372.7L251.5 322.6A12 12 0 0 0 242.9 319.0L139.0 319.0A52 52 0 0 1 87.0 267.0L87.0 120.0A52 52 0 0 1 139.0 68.0L283.0 68.0A52 52 0 0 1 335.0 120.0L335.0 243.0A12 12 0 0 0 338.6 251.5Z" />
+  <path fill="url(#q)" d="M245.1 282.4A12 12 0 0 1 253.7 262.0L314.6 262.0A20 20 0 0 1 328.9 268.0L430.9 371.6A12 12 0 0 1 422.3 392.0L361.4 392.0A20 20 0 0 1 347.1 386.0Z" />
+</svg>
