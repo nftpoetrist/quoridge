@@ -13,6 +13,42 @@ running() { [ -f "$RUN/pid" ] && ps -p "$(cat "$RUN/pid")" -o command= | grep -q
 # The services read the routes once, when they start.
 outdated() { running && [ "$STATE" -nt "$RUN/pid" ]; }
 
+# Always-on mode: macOS starts the services at login and again after a crash, but not after "stop".
+LABEL=quoridge.services
+# Not in the project folder: if that is on the Desktop, macOS does not let launchd open a log there.
+LOG="$HOME/Library/Logs/quoridge-services.log"
+[ -z "${QUORIDGE_DIR:-}" ] || LOG="$RUN/services.log"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+JOB="gui/$(id -u)/$LABEL"
+always_on() { [ -z "${QUORIDGE_DIR:-}" ] && [ -f "$PLIST" ]; }
+loaded() { launchctl print "$JOB" > /dev/null 2>&1; }
+write_plist() {
+  mkdir -p "$(dirname "$PLIST")"
+  cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key><array>
+    <string>/usr/bin/caffeinate</string><string>-i</string>
+    <string>$(command -v node)</string><string>$PWD/attester/src/testnet-run.ts</string>
+  </array>
+  <key>WorkingDirectory</key><string>$PWD</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>ExitTimeOut</key><integer>30</integer>
+  <key>StandardOutPath</key><string>$LOG</string>
+  <key>StandardErrorPath</key><string>$LOG</string>
+</dict></plist>
+EOF
+  plutil -lint -s "$PLIST"
+}
+wait_running() {
+  for _ in $(seq 20); do running && return; sleep 0.5; done
+  tail -5 "$LOG" >&2; exit 1
+}
+
 case "${1:-}" in
   keys) ts keys ;;
   deploy)
@@ -31,23 +67,40 @@ case "${1:-}" in
   start)
     if running; then echo "Already running (process $(cat "$RUN/pid"))"; exit 0; fi
     mkdir -p "$RUN"
-    # caffeinate keeps the Mac from falling asleep when idle; closing the lid still suspends it.
-    nohup caffeinate -i node attester/src/testnet-run.ts >> "$RUN/services.log" 2>&1 &
+    # caffeinate keeps the Mac from falling asleep when idle; closing the lid suspends it unless sleep is disabled.
+    if always_on; then
+      if loaded; then launchctl kickstart "$JOB"; else launchctl bootstrap "gui/$(id -u)" "$PLIST"; fi
+    else
+      nohup caffeinate -i node attester/src/testnet-run.ts >> "$LOG" 2>&1 &
+    fi
     sleep 5
-    running || { tail -5 "$RUN/services.log" >&2; exit 1; }
-    echo "Running (process $(cat "$RUN/pid")). Log: $RUN/services.log" ;;
+    wait_running
+    echo "Running (process $(cat "$RUN/pid")). Log: $LOG" ;;
   stop)
     if ! running; then echo "Not running"; exit 0; fi
     pid="$(cat "$RUN/pid")"; kill "$pid"
     for _ in $(seq 40); do ps -p "$pid" > /dev/null || { echo "Stopped"; exit 0; }; sleep 0.5; done
     echo "Process $pid is still stopping" >&2; exit 1 ;;
+  always-on)
+    [ -z "${QUORIDGE_DIR:-}" ] || { echo "Only for the default folder; unset QUORIDGE_DIR." >&2; exit 1; }
+    if running; then scripts/testnet.sh stop; fi
+    if loaded; then launchctl bootout "$JOB"; fi
+    mkdir -p "$RUN"
+    write_plist
+    scripts/testnet.sh start
+    echo "Always on: starts when you log in and after a crash. Closing the lid suspends it unless sleep is disabled, see docs/STATUS.md." ;;
+  always-off)
+    if loaded; then launchctl bootout "$JOB"; fi
+    rm -f "$PLIST"
+    echo "Always-on mode is off and the services are stopped. Use $0 start to run them by hand." ;;
   status)
+    always_on && echo "Always-on mode: on" || echo "Always-on mode: off"
     running && echo "Services: running" || echo "Services: stopped"
     if outdated; then echo "$RESTART"; fi
     for port in 8600 8601 8602 8610 8611 8612; do
       echo "PQ signer $port: $(curl -s -m 3 "http://127.0.0.1:$port/health" || echo unreachable)"
     done
-    tail -5 "$RUN/services.log" 2> /dev/null || true ;;
+    tail -5 "$LOG" 2> /dev/null || true ;;
   transfer) ts transfer "${@:2}" ;;
-  *) echo "Usage: $0 keys | deploy | check | start | stop | status | transfer [tUSD|ETH|QMS] [there] [back]" >&2; exit 1 ;;
+  *) echo "Usage: $0 keys | deploy | check | start | stop | status | always-on | always-off | transfer [tUSD|ETH|QMS] [there] [back]" >&2; exit 1 ;;
 esac

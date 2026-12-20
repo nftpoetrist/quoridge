@@ -1,6 +1,6 @@
 // Runs every service of the bridge: 6 validators, 6 PQ signers, the gateway and the relayer.
 // Restarts a service that exits. Stop it with SIGTERM or Ctrl-C.
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { agentConfig, relayerWhitelist } from './agents.ts';
 import { startGateway } from './gateway.ts';
@@ -18,9 +18,9 @@ mkdirSync(`${run}/config`, { recursive: true }); // the agents require this fold
 
 if (existsSync(pidFile)) {
   const pid = Number(readFileSync(pidFile, 'utf8'));
-  let alive = true;
-  try { process.kill(pid, 0); } catch { alive = false; }
-  if (alive && pid !== process.pid) throw new Error(`The services already run as process ${pid}`);
+  // After a crash or reboot another program may have the old number, so look at what it runs.
+  const command = spawnSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }).stdout;
+  if (command.includes('testnet-run') && pid !== process.pid) throw new Error(`The services already run as process ${pid}`);
 }
 writeFileSync(pidFile, String(process.pid));
 

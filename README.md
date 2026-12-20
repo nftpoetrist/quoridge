@@ -45,6 +45,7 @@ The bridge form only previews a transfer; sending is not implemented yet. The fo
 node attester/test/testnet-rehearsal.ts [folder]  # full rehearsal on forks, sends no real transactions
 scripts/testnet.sh deploy    # shows the plan, asks for approval, deploys and checks
 scripts/testnet.sh start     # services; also: status, transfer [asset], stop, check
+scripts/testnet.sh always-on # macOS: start at login and after a crash; undo with always-off
 ```
 
 Turn on the computer's firewall before starting the services: the official agents listen on ports 9100-9106 on every network interface, without a login.
