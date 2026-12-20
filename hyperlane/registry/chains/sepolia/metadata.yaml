@@ -1,0 +1,18 @@
+name: sepolia
+displayName: Sepolia
+chainId: 11155111
+domainId: 11155111
+protocol: ethereum
+isTestnet: true
+nativeToken:
+  name: Ether
+  symbol: ETH
+  decimals: 18
+rpcUrls:
+  - http: https://ethereum-sepolia-rpc.publicnode.com
+  - http: https://sepolia.drpc.org
+blocks:
+  # One extra block, because public RPCs can answer from a node that is slightly behind.
+  confirmations: 2
+  estimateBlockTime: 12
+  reorgPeriod: finalized

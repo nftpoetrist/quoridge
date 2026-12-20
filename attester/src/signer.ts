@@ -2,14 +2,17 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { ml_dsa44 } from '@noble/post-quantum/ml-dsa.js';
-import { bytesToHex, createPublicClient, hexToBytes, http, pad, type Address, type Hex } from 'viem';
+import { bytesToHex, createPublicClient, hexToBytes, http, pad, type Address, type Hex, type PublicClient } from 'viem';
 import { encodeAttestation, type Route } from './attestation.ts';
 import { pqKeyFromSeed } from './keys.ts';
 import { dispatchAbi, parseMessage } from './message.ts';
 
 export interface SignerConfig {
   route: Route;
-  rpcUrl: string;
+  /** Independent RPCs. More than half must give the same answer before anything is signed. */
+  rpcUrls: string[];
+  /** Sign when the RPCs call a block finalized, or when this many blocks are on top of it. */
+  finality: 'finalized' | number;
   seed: Hex;
   /** Only messages between these two token routers are signed. */
   originRouter: Address;
@@ -33,16 +36,32 @@ export interface RunningSigner {
 }
 
 /**
- * Watches one origin chain, signs bridge messages once their block is finalized and
+ * Watches one origin chain, signs bridge messages once their block is deep enough and
  * serves the signatures. It never signs on request: the HTTP side is read-only.
  */
 export async function startSigner(config: SignerConfig): Promise<RunningSigner> {
   const { route } = config;
   const { publicKey, secretKey } = pqKeyFromSeed(hexToBytes(config.seed));
-  const client = createPublicClient({ transport: http(config.rpcUrl) });
+  const clients = config.rpcUrls.map((url) => createPublicClient({
+    // No retries here: a dead RPC must not hold up the others, and the next poll tries again.
+    transport: http(url, { retryCount: 0, timeout: 5_000 }),
+  }));
+  const quorum = Math.floor(clients.length / 2) + 1;
 
-  const chainId = await client.getChainId();
-  if (chainId !== route.originDomain) throw new Error(`RPC serves chain ${chainId}, expected ${route.originDomain}`);
+  /** Asks every RPC and returns the answers of those that replied; fails below the quorum. */
+  async function askAll<T>(ask: (client: PublicClient) => Promise<T>): Promise<T[]> {
+    const results = await Promise.allSettled(clients.map((c) => ask(c)));
+    const answers = results.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+    if (answers.length < quorum) {
+      const failed = results.find((r) => r.status === 'rejected')!;
+      throw new Error(`Only ${answers.length} of ${clients.length} RPCs answered: ${String(failed.reason?.shortMessage ?? failed.reason)}`);
+    }
+    return answers;
+  }
+
+  for (const chainId of await askAll((c) => c.getChainId())) {
+    if (chainId !== route.originDomain) throw new Error(`RPC serves chain ${chainId}, expected ${route.originDomain}`);
+  }
 
   mkdirSync(config.dataDir, { recursive: true });
   const statePath = join(config.dataDir, 'state.json');
@@ -50,24 +69,39 @@ export async function startSigner(config: SignerConfig): Promise<RunningSigner> 
   let lastError: string | undefined;
 
   async function scan(): Promise<void> {
-    const finalized = (await client.getBlock({ blockTag: 'finalized' })).number;
+    const { finality } = config;
+    const heights = await askAll(async (c) => finality === 'finalized'
+      ? (await c.getBlock({ blockTag: 'finalized' })).number
+      : (await c.getBlockNumber({ cacheTime: 0 })) - BigInt(finality));
+    // The highest block that a quorum has reached, so one RPC alone cannot push it forward.
+    const finalized = heights.sort((a, b) => (a < b ? 1 : a > b ? -1 : 0))[quorum - 1]!;
     let from = BigInt(state.nextBlock);
     if (from === config.startBlock && finalized < from) return; // the start block is not final yet
+    if (finalized + 1n < from && from - finalized <= 100n) return; // the RPCs are briefly behind
     if (finalized + 1n < from) {
       throw new Error(`Finalized block went back to ${finalized}. The chain was reset or the RPC is faulty; not signing.`);
     }
     while (from <= finalized && !stopped) {
       const last = from + config.maxLogRange - 1n;
       const to = last < finalized ? last : finalized;
-      const logs = await client.getLogs({
-        address: route.originMailbox,
-        event: dispatchAbi[0],
-        args: { sender: config.originRouter, destination: route.destinationDomain, recipient: pad(config.destinationRouter) },
-        fromBlock: from,
-        toBlock: to,
-        strict: true,
+      const answers = await askAll(async (c) => {
+        const [logs, block] = await Promise.all([
+          c.getLogs({
+            address: route.originMailbox,
+            event: dispatchAbi[0],
+            args: { sender: config.originRouter, destination: route.destinationDomain, recipient: pad(config.destinationRouter) },
+            fromBlock: from,
+            toBlock: to,
+            strict: true,
+          }),
+          // Proves that this RPC has the whole range and is on the same chain as the others.
+          c.getBlock({ blockNumber: to }),
+        ]);
+        return { logs, key: JSON.stringify([block.hash, logs.map((l) => [l.address, l.blockHash, l.args.message])]).toLowerCase() };
       });
-      for (const log of logs) {
+      const agreed = answers.find((a) => answers.filter((b) => b.key === a.key).length >= quorum);
+      if (!agreed) throw new Error(`The RPCs disagree about blocks ${from} to ${to}; not signing.`);
+      for (const log of agreed.logs) {
         const message = parseMessage(log.args.message);
         // Do not rely on the RPC having applied the filter.
         const expected =

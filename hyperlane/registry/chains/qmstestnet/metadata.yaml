@@ -1,0 +1,17 @@
+name: qmstestnet
+displayName: QMS Testnet
+chainId: 19480
+domainId: 19480
+protocol: ethereum
+isTestnet: true
+nativeToken:
+  name: QMS
+  symbol: QMS
+  decimals: 18
+rpcUrls:
+  - http: https://rpc.testnet.qms.finance
+blocks:
+  # One extra block, because public RPCs can answer from a node that is slightly behind.
+  confirmations: 2
+  estimateBlockTime: 11
+  reorgPeriod: finalized

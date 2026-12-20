@@ -1,0 +1,93 @@
+// Settings and file locations of the Sepolia <-> QMS Testnet deployment.
+// The rehearsal runs the same code against local forks through QUORIDGE_DIR and QUORIDGE_RPC_*.
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { createPublicClient, http, type Address, type PublicClient } from 'viem';
+import type { Route } from './attestation.ts';
+
+export const root = fileURLToPath(new URL('../../', import.meta.url));
+/** Keys, generated config and service data. Never committed. */
+export const dir = process.env.QUORIDGE_DIR ?? `${root}.local/testnet`;
+export const registry = `${dir}/registry`;
+export const hyperlaneCli = `${homedir()}/.qms-bridge-tools/node_modules/.bin/hyperlane`;
+export const agentBin = process.env.QUORIDGE_AGENTS ?? `${homedir()}/.qms-bridge-tools/agents/target/release`;
+
+export const names = ['sepolia', 'qmstestnet'] as const;
+export type ChainName = (typeof names)[number];
+export const pairs: [ChainName, ChainName][] = [['sepolia', 'qmstestnet'], ['qmstestnet', 'sepolia']];
+
+const override = (name: string) => process.env[`QUORIDGE_RPC_${name.toUpperCase()}`]?.split(',');
+export const chains = {
+  sepolia: {
+    domain: 11155111, displayName: 'Sepolia', symbol: 'ETH', blockTime: 12,
+    // Three providers, so that one lying or broken RPC can neither forge nor stop a transfer.
+    rpcUrls: override('sepolia') ?? ['https://ethereum-sepolia-rpc.publicnode.com', 'https://sepolia.drpc.org', 'https://sepolia.gateway.tenderly.co'],
+    // About 96 seconds instead of the ~16 minutes of full finality. A deeper reorg could leave
+    // minted tokens without collateral; the rate limit caps that. Use 'finalized' for real value.
+    finality: 8 as 'finalized' | number,
+  },
+  qmstestnet: {
+    domain: 19480, displayName: 'QMS Testnet', symbol: 'QMS', blockTime: 11,
+    rpcUrls: override('qmstestnet') ?? ['https://rpc.testnet.qms.finance'],
+    // Final within about 35 seconds. Only one public RPC is known, so this side trusts it.
+    finality: 'finalized' as 'finalized' | number,
+  },
+} satisfies Record<ChainName, object>;
+
+export const SIGNERS = 3;
+export const THRESHOLD = 2;
+export const GATEWAY_PORT = 8650;
+/** Per direction. The contract refills it evenly over 24 hours. */
+export const DAILY_LIMIT = 10_000n * 10n ** 18n;
+export const WARP_ID = 'tUSD/sepolia-qmstestnet';
+
+export const indexes = [...Array(SIGNERS).keys()];
+export const keyFile = (kind: 'pq' | 'ecdsa', origin: ChainName, index: number) => `${dir}/keys/${kind}-${origin}-${index}`;
+export const relayerKeyFile = `${dir}/keys/relayer`;
+/** A throwaway user wallet for test transfers. */
+export const testerKeyFile = `${dir}/keys/tester`;
+
+export type PqRoute = Route & { ism: Address };
+export interface State {
+  deployer?: Address;
+  /** Hyperlane core started no earlier than this block; services index from here. */
+  startBlock: Partial<Record<ChainName, number>>;
+  core: Partial<Record<ChainName, true>>;
+  token?: Address;
+  routes: Partial<Record<ChainName, PqRoute>>; // keyed by origin
+  routers?: Record<ChainName, Address>;
+}
+
+export function readState(): State {
+  try {
+    return JSON.parse(readFileSync(`${dir}/state.json`, 'utf8')) as State;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return { startBlock: {}, core: {}, routes: {} };
+  }
+}
+export function saveState(state: State): void {
+  writeFileSync(`${dir}/state.json.tmp`, JSON.stringify(state, null, 2));
+  renameSync(`${dir}/state.json.tmp`, `${dir}/state.json`);
+}
+
+/** Like readState, but fails unless the whole deployment is recorded. */
+export function readDeployment() {
+  const { token, routers, routes, startBlock, deployer } = readState();
+  if (!token || !routers || !deployer || names.some((n) => !routes[n] || startBlock[n] === undefined)) {
+    throw new Error('The deployment is not complete');
+  }
+  return { token, routers, deployer, routes: routes as Record<ChainName, PqRoute>, startBlock: startBlock as Record<ChainName, number> };
+}
+
+export function publicClient(name: ChainName): PublicClient {
+  return createPublicClient({ transport: http(chains[name].rpcUrls[0], { retryCount: 5, retryDelay: 1000 }), pollingInterval: 2000 });
+}
+
+export function coreAddress(chain: ChainName, name: string): Address {
+  const yaml = readFileSync(`${registry}/chains/${chain}/addresses.yaml`, 'utf8');
+  const value = new RegExp(`^${name}: "?(0x[0-9a-fA-F]{40})"?`, 'm').exec(yaml)?.[1];
+  if (!value) throw new Error(`${name} not found for ${chain}`);
+  return value as Address;
+}

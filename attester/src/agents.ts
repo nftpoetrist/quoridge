@@ -6,6 +6,10 @@ export interface AgentChain {
   displayName: string;
   domain: number;
   rpcUrls: string[];
+  /** 'quorum': more than half of the RPCs must agree. 'fallback': the next one is used when one fails. */
+  rpcConsensus: 'quorum' | 'fallback';
+  /** Validators sign, and the relayer indexes, blocks that are finalized or this deep. */
+  finality: 'finalized' | number;
   symbol: string;
   blockTime: number;
   startBlock: number;
@@ -25,9 +29,9 @@ export function agentConfig(chains: AgentChain[]): object {
         protocol: 'ethereum',
         isTestnet: true,
         rpcUrls: c.rpcUrls.map((http) => ({ http })),
+        rpcConsensusType: c.rpcConsensus,
         nativeToken: { name: c.symbol, symbol: c.symbol, decimals: 18 },
-        // Validators sign, and the relayer acts, only on finalized blocks.
-        blocks: { confirmations: 1, estimateBlockTime: c.blockTime, reorgPeriod: 'finalized' },
+        blocks: { confirmations: 1, estimateBlockTime: c.blockTime, reorgPeriod: c.finality },
         // The public QMS RPC rejects log queries over more than 100 blocks.
         index: { from: c.startBlock, chunk: 99, mode: 'block' },
         mailbox: c.mailbox,

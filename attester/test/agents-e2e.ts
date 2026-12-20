@@ -5,12 +5,12 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createPublicClient, createWalletClient, http, pad, parseAbi, parseEther, parseEventLogs, toHex, type Address, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { createServer } from 'node:http';
 import { agentConfig, relayerWhitelist } from '../src/agents.ts';
 import { startGateway } from '../src/gateway.ts';
 import { readSecretFile } from '../src/keys.ts';
 import { dispatchAbi, parseMessage } from '../src/message.ts';
 import { startSigner } from '../src/signer.ts';
+import { startProxy } from './anvil-proxy.ts';
 import { chains, coreAddress, dev, GATEWAY_PORT, keyFile, pairs, readDeployment, root, SIGNERS, THRESHOLD, type ChainName } from './local.ts';
 
 const bin = process.argv[2];
@@ -48,33 +48,11 @@ const { routes } = readDeployment();
 const indexes = [...Array(SIGNERS).keys()];
 
 writeFileSync(`${dir}/config.json`, JSON.stringify(agentConfig(names.map((n) => ({
-  name: n, displayName: n, domain: chains[n].domain, rpcUrls: [proxyUrl(n)], symbol: n === 'localqms' ? 'QMS' : 'ETH', blockTime: 1, startBlock: 0,
+  name: n, displayName: n, domain: chains[n].domain, rpcUrls: [proxyUrl(n)], rpcConsensus: 'fallback', finality: 'finalized', symbol: n === 'localqms' ? 'QMS' : 'ETH', blockTime: 1, startBlock: 0,
   mailbox: coreAddress(n, 'mailbox'), merkleTreeHook: coreAddress(n, 'merkleTreeHook'), validatorAnnounce: coreAddress(n, 'validatorAnnounce'),
 }))), null, 2));
 
-/**
- * Anvil writes "custom error 0x<selector>: ..." into the error message and the relayer reads
- * the first hex value it finds there. QMS Testnet and Sepolia answer "execution reverted"
- * with the full data, so this proxy makes Anvil answer the same way.
- */
-function proxyUrl(n: ChainName) { return `http://127.0.0.1:${chains[n].domain === chains.localsepolia.domain ? 8745 : 8746}`; }
-const strip = (r: any) => {
-  if (r?.error?.message?.startsWith('execution reverted: custom error')) r.error.message = 'execution reverted';
-  return r;
-};
-async function startProxy(n: ChainName): Promise<() => Promise<void>> {
-  const server = createServer(async (req, res) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(chunk as Buffer);
-    try {
-      const upstream = await fetch(chains[n].rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body: Buffer.concat(chunks) });
-      const json = await upstream.json() as any;
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(Array.isArray(json) ? json.map(strip) : strip(json)));
-    } catch { res.writeHead(502).end(); }
-  });
-  await new Promise<void>((resolve, reject) => { server.once('error', reject).listen(Number(new URL(proxyUrl(n)).port), '127.0.0.1', resolve); });
-  return async () => { server.closeAllConnections(); await new Promise((r) => server.close(r)); };
-}
+function proxyUrl(n: ChainName) { return `http://127.0.0.1:${n === 'localsepolia' ? 8745 : 8746}`; }
 
 const children: ChildProcess[] = [];
 let stopping = false;
@@ -105,12 +83,12 @@ const stops: (() => Promise<void>)[] = [];
 try {
   for (const n of names) { await rpc(n, 'evm_increaseTime', [90_000]); await rpc(n, 'evm_mine', []); }
 
-  for (const n of names) stops.push(await startProxy(n));
+  for (const n of names) stops.push(await startProxy(chains[n].rpc, Number(new URL(proxyUrl(n)).port)));
 
   const started = await Promise.all(pairs.flatMap(([origin, destination], p) => indexes.map(async (i) => {
     const port = 8600 + p * 10 + i;
     const signer = await startSigner({
-      route: routes[origin], rpcUrl: chains[origin].rpc, seed: readSecretFile(keyFile('pq', origin, i)),
+      route: routes[origin], rpcUrls: [chains[origin].rpc], finality: 'finalized', seed: readSecretFile(keyFile('pq', origin, i)),
       originRouter: router[origin], destinationRouter: router[destination], startBlock: 0n,
       dataDir: `${dir}/pq-${origin}-${i}`, port, pollMs: 500, maxLogRange: 100n,
     });

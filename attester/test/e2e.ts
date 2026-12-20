@@ -80,7 +80,7 @@ const dataDir = mkdtempSync(join(tmpdir(), 'quoridge-e2e-'));
 const indexes = [...Array(SIGNERS).keys()];
 const portOf = (origin: ChainName, i: number) => 8600 + (origin === 'localqms' ? 10 : 0) + i;
 const signerConfig = async (origin: ChainName, destination: ChainName, i: number): Promise<SignerConfig> => ({
-  route: routes[origin], rpcUrl: chains[origin].rpc, seed: readSecretFile(keyFile('pq', origin, i)),
+  route: routes[origin], rpcUrls: [chains[origin].rpc], finality: 'finalized', seed: readSecretFile(keyFile('pq', origin, i)),
   originRouter: router[origin], destinationRouter: router[destination],
   startBlock: await net[origin].client.getBlockNumber(), dataDir: join(dataDir, `${origin}-${i}`),
   port: portOf(origin, i), pollMs: 200, maxLogRange: 100n,
