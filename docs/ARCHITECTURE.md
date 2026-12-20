@@ -1,6 +1,6 @@
 # Quoridge: architecture
 
-Status (20 December 2026): Stage 2 is done. The four checks work on two local chains with the official Hyperlane validator and relayer. The bridge is deployed on the real testnets and has completed real round trips with tUSD, ETH and QMS; see `docs/STATUS.md`.
+Status (20 December 2026): Stages 0 to 3 are done; Stage 4, the site, is next. The bridge runs on the real testnets with the official Hyperlane validator and relayer and has completed real round trips with tUSD, ETH and QMS. The site only previews a transfer so far. Details are in `docs/STATUS.md`.
 
 ## Goal
 A test bridge between Sepolia and QMS Testnet with hybrid (classical + post-quantum) signatures that shows the proof of every transfer. Testnet only; it carries no real assets.
