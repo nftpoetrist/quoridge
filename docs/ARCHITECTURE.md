@@ -1,100 +1,101 @@
-# Quoridge: mimari planı
+# Quoridge: architecture
 
-Durum (20 Aralık 2026): Aşama 2 tamam. Dört kontrol, resmî Hyperlane validator ve relayer'ı ile yerel iki zincirde çalışıyor. Gerçek ağlara deploy yapılmadı.
+Status (20 December 2026): Stage 2 is done. The four checks work on two local chains with the official Hyperlane validator and relayer. The bridge is deployed on the real testnets and has completed two round trips; see `docs/STATUS.md`.
 
-## Hedef
-Sepolia ↔ QMS Testnet arasında, her transferin kanıtını gösteren, hibrit (klasik + post-quantum) imzalı test köprüsü. Yalnızca testnet; gerçek varlık taşımaz.
+## Goal
+A test bridge between Sepolia and QMS Testnet with hybrid (classical + post-quantum) signatures that shows the proof of every transfer. Testnet only; it carries no real assets.
 
-## Akış
+## Flow
 ```
-Sepolia                        Zincir dışı                         QMS Testnet
-test token kilitlenir ──> 3 validator (ECDSA, 2/3)  ──┐
-                      ──> 3 PQ imzacı (ML-DSA, 2/3) ──┴─> relayer ──> 4 kontrol ──> qToken basılır
-kilit açılır <── 4 kontrol <── relayer <── aynı düzen <───────────── qToken yakılır
+Sepolia                         Off chain                           QMS Testnet
+test token is locked ──> 3 validators (ECDSA, 2/3)  ──┐
+                     ──> 3 PQ signers (ML-DSA, 2/3) ──┴─> relayer ──> 4 checks ──> qToken is minted
+lock is released <── 4 checks <── relayer <── same setup <────────── qToken is burned
 ```
-Validator ve PQ imzacılar yalnızca kaynak zincirde `finalized` olan mesajı imzalar.
+Validators and PQ signers sign QMS messages once they are `finalized`, and Sepolia messages once they are 8 blocks deep (testnet setting; use `finalized` for real value). On Sepolia, 2 of 3 independent RPCs must agree.
 
-## Hedef zincirdeki 4 kontrol (hepsi geçmeli)
-| Kontrol | Parça | Kaynak |
+## The 4 checks on the destination chain (all must pass)
+| Check | Component | Source |
 |---|---|---|
-| 2/3 klasik imza | Multisig ISM | Hyperlane, hazır |
-| 2/3 post-quantum imza | Offchain Lookup ISM + ML-DSA-44 doğrulayıcı | Bizim yazacağımız kontrat |
-| Günlük limit | Rate Limit ISM | Hyperlane, hazır |
-| Acil durdurma | Pausable ISM | Hyperlane, hazır |
+| 2/3 classical signatures | Multisig ISM | Hyperlane, ready-made |
+| 2/3 post-quantum signatures | Offchain Lookup ISM + ML-DSA-44 verifier | Our contract, `QuoridgePqIsm` |
+| Daily limit | Rate Limit ISM | Hyperlane, ready-made |
+| Emergency stop | Pausable ISM | Hyperlane, ready-made |
 
-Tekrar koruması Hyperlane Mailbox'tadır.
-PQ imzası şunlara bağlanır: protokol etiketi, kurulum kimliği, kaynak zincir, kaynak Mailbox, hedef zincir, mesaj kimliği. Kurulum kimliği her kurulumda rastgeledir: testnet sıfırlanırsa eski imzalar geçmez.
-PQ anahtarları 32 byte tohumdan türetilir ve zincirdeki kopya birebir karşılaştırılır. Bu kontrol zorunludur (`contracts/lib/evm-ml-dsa-verifier/docs/SAFETY.md`, bölüm 3).
+Replay protection is in the Hyperlane Mailbox.
+The PQ signature is bound to: protocol tag, deployment ID, origin chain, origin Mailbox, destination chain, message ID. The deployment ID is random for every deployment: if the testnet is reset, old signatures do not pass.
+PQ keys are derived from a 32-byte seed and compared byte for byte with the copy on chain. This check is mandatory (`contracts/lib/evm-ml-dsa-verifier/docs/SAFETY.md`, section 3).
 
-## Token modeli
-Kilitle-bas: likidite havuzu yok. İlk token kendi `tUSD` test token'ımız, QMS'te `qtUSD`. Sonra test QMS'i Sepolia'da `wQMS` olarak.
+## Token model
+Lock and mint: no liquidity pool. The first token is our own `tUSD` test token, `qtUSD` on QMS. Later, test QMS as `wQMS` on Sepolia.
 
-## Bileşenler
-1. `contracts/`: `TestUSD`, `QuoridgePqIsm` ve testleri; sabitlenmiş ML-DSA doğrulayıcı
-2. `hyperlane/`: ağ tanımları, core ve köprü yolu ayarları
-3. `attester/`: PQ imzacı (`signer.ts`), imza toplayıcı (`gateway.ts`), kurulum ve uçtan uca test
-4. `scripts/`: yerel zincirler ve kurulum
-5. Yapılacak: ajanların sunucu kurulumu, `api/` (zincir ve QUBO verisi), `web/` (Next.js, wagmi, viem)
+## Components
+1. `contracts/`: `TestUSD`, `QuoridgePqIsm` and their tests; pinned ML-DSA verifier
+2. `hyperlane/`: network definitions, core and bridge route settings
+3. `attester/`: PQ signer (`signer.ts`), signature collector (`gateway.ts`), deployment and end-to-end tests
+4. `scripts/`: local chains and deployment
+5. `web/`: the site, plain HTML and JavaScript so far. Wallet connection is to do (planned: Next.js, wagmi, viem)
+6. To do: server setup for the agents, `api/` (chain and QUBO data)
 
-İmzacılar istek üzerine imza atmaz, yalnızca zinciri izler. Toplayıcıda anahtar yoktur, imza uyduramaz.
+Signers do not sign on request, they only watch the chain. The collector has no keys and cannot forge signatures.
 
-## Transfer Pasaportu
-Kaynak/hedef tx, finality süresi, klasik ve PQ imzalar (tarayıcıda yeniden doğrulanır), kaynak/hedef QMS bloğunun QUBO çözümü ve yeniden hesaplanan skoru. QUBO bilgilendirme amaçlıdır, köprü güvenliğine katkısı yoktur.
+## Transfer Passport
+Origin/destination tx, finality time, classical and PQ signatures (verified again in the browser), the QUBO solution of the origin/destination QMS block and its recomputed score. QUBO is informational and does not contribute to bridge security.
 
-## Doğrulanan dayanaklar
-- Hyperlane registry'sinde QMS yok: QMS tarafına Hyperlane'i biz kuracağız. Sepolia'da kurulu.
-- Hyperlane ajan kodu `finalized` etiketini destekliyor.
-- Offchain Lookup ISM relayer tarafından destekleniyor: relayer'ı değiştirmek gerekmemeli.
-- ML-DSA-44 doğrulama: Fireblocks'un beyanı 1.226.311 gas; anahtar kaydı ~4,11M gas, bir kez. MIT lisanslı, **denetlenmemiş araştırma kodu**. https://github.com/fireblocks-labs/evm-ml-dsa-verifier
-- Lisanslar: Hyperlane Apache 2.0.
+## Verified foundations
+- QMS is not in the Hyperlane registry: we deploy Hyperlane on the QMS side ourselves. It exists on Sepolia.
+- The Hyperlane agent code supports the `finalized` tag.
+- The relayer supports the Offchain Lookup ISM: it should not need changes.
+- ML-DSA-44 verification: Fireblocks states 1,226,311 gas; key registration ~4.11M gas, once. MIT licensed, **unaudited research code**. https://github.com/fireblocks-labs/evm-ml-dsa-verifier
+- Licenses: Hyperlane is Apache 2.0.
 
-## Ölçülen gas
-| Ne | Gas |
+## Measured gas
+| What | Gas |
 |---|---|
-| 1 ML-DSA doğrulaması, canlı QMS Testnet'te simülasyon | 1.339.552 |
-| 1 ML-DSA doğrulaması, canlı Sepolia'da simülasyon | 1.335.318 |
-| Tüm kontrollerle bir teslimat (2 PQ + 2 klasik imza), yerel | ~2,85M |
-| PQ modülünün kurulumu, zincir başına, yerel | ~24,6M (birkaç işlem) |
+| 1 ML-DSA verification, simulated on live QMS Testnet | 1,339,552 |
+| 1 ML-DSA verification, simulated on live Sepolia | 1,335,318 |
+| One delivery with all checks (2 PQ + 2 classical signatures), local | ~2.85M |
+| Deploying the PQ module, per chain, local | ~24.6M (several transactions) |
 
-QMS blok limiti 36M, işlem başına Osaka sınırı 16,7M. Simülasyon: `node attester/test/live-gas.ts`
+QMS block limit 36M, Osaka limit per transaction 16.7M. Simulation: `node attester/test/live-gas.ts`
 
-## Henüz kanıtlanmayanlar
-- Resmî ajanlar (`agents-v4.0.0`) yalnızca yerelde denendi. Relayer'da tek değişiklik vardı: yerel adresteki gateway'e izin (`hyperlane/agents/allow-loopback-local-test.patch`). Servisler Mac'te çalıştığı sürece testnet'te de bu yamalı sürüm kullanılacak; sunucuya taşınınca değişiklik yapılmamış resmî sürüme geçilecek.
-- İmzacı tek bir RPC'ye güvenir. Yalan söyleyen bir RPC imzacıyı yanıltabilir; imzacılar farklı RPC kullanmalı.
-- Köprü yolunun sahibi bu kontrolleri değiştirebilir. Sahip anahtarı multisig olmalı.
+## Not proven yet
+- The official agents (`agents-v4.0.0`) were tried only locally. The relayer had one change: permission for a gateway on a local address (`hyperlane/agents/allow-loopback-local-test.patch`). While the services run on the Mac, this patched version is also used on testnet; after moving to a server we switch to the unmodified official version.
+- On QMS all signers trust the single known public RPC. If it lies, it fools the classical and the PQ signers alike. This needs our own node.
+- The owner of the bridge route can change these checks. The owner key should be a multisig.
 
-## Gerçek kurulum için öğrenilenler
-- **Sepolia'ya kendi core kurulumumuz yapılacak.** Ortak Sepolia kurulumunun ağacında 874.596 mesaj var; validator hepsini taramak zorunda kalırdı.
-- **Değiştirilmemiş resmî relayer, gateway için herkese açık adres ister.** Yerel ve özel IP'leri reddediyor, yönlendirmeleri izlemiyor. Mac'te yama ile aşılıyor.
-- Relayer, `OffchainLookup` hatasını RPC'nin hata metninden okuyor. QMS ve denenen iki Sepolia RPC'si uygun cevap veriyor (simülasyonla ölçüldü); Anvil vermiyor, yerel testte araya çevirici konuyor. Yeni bir RPC eklerken bunu kontrol et.
-- Ajanların çalıştığı klasörde bir `config` dizini bulunmalı, boş olabilir.
-- 19480 Hyperlane'de başka bir ağa ayrılmamış. 31337 ayrılmış olduğu için yerel zincirler 91001 ve 91002.
+## Learned for the real deployment
+- **We deploy our own core on Sepolia.** The tree of the shared Sepolia deployment has 874,596 messages; the validator would have to scan them all.
+- **The unmodified official relayer requires a public address for the gateway.** It rejects local and private IPs and does not follow redirects. On the Mac this is handled with the patch.
+- The relayer reads the `OffchainLookup` error from the RPC's error text. QMS and the two Sepolia RPCs we tried answer correctly (measured by simulation); Anvil does not, so the local test puts a translator in between. Check this when adding a new RPC.
+- The folder where the agents run must contain a `config` directory, which can be empty.
+- 19480 is not assigned to another network in Hyperlane. 31337 is, so the local chains are 91001 and 91002.
 
-## Açık sorular ve karar kapıları
-| Soru | Nasıl ölçülür | Olumsuzsa |
+## Open questions and decision gates
+| Question | How to measure | If not |
 |---|---|---|
-| Hyperlane QMS'te çalışıyor mu? (resmî ajanlarla yerelde çalıştı) | Aşama 3 | Aynı 2/3 mantığıyla küçük özel kontrat |
-| Relayer 100 blokluk log limitiyle çalışıyor mu? | Aşama 3 | dRPC anahtarı veya kendi node'umuz |
-| QMS finality kanıtı dışarı açılıyor mu? | Node API'si veya ekibe soru | Pasaport yalnızca `finalized` durumunu gösterir |
+| Does Hyperlane work on QMS? (it worked locally with the official agents) | Stage 3 | A small custom contract with the same 2/3 logic |
+| Does the relayer work with the 100-block log limit? | Stage 3 | A dRPC key or our own node |
+| Is the QMS finality proof available externally? | Node API or ask the team | The Passport shows only the `finalized` state |
 
-## Aşamalar
-0. ✅ Araçlar: Foundry (zaten kuruluymuş), Hyperlane CLI, git deposu. Docker yalnızca validator/relayer ajanları için gerekecek
-1. ✅ İki yerel zincirde çift yönlü transfer (`scripts/local-e2e.sh`)
-2. ✅ Dört kontrol, PQ ISM, saldırı testleri, gas ölçümü
-3. Sepolia ↔ QMS Testnet'te gerçek çift yönlü transfer
-4. Site, Pasaport, güvenlik paneli
-5. Hata senaryoları, izleme, sunucuya taşıma
-6. Demo, açık kaynak, Builder Program başvurusu
+## Stages
+0. ✅ Tools: Foundry (already installed), Hyperlane CLI, git repo. Docker would be needed only for the validator/relayer agents
+1. ✅ Two-way transfer on two local chains (`attester/test/e2e.ts`)
+2. ✅ Four checks, PQ ISM, attack tests, gas measurements
+3. Real two-way transfer between Sepolia and QMS Testnet
+4. Site, Passport, security panel
+5. Failure scenarios, monitoring, move to a server
+6. Demo, open source, Builder Program application
 
-## Kabul ölçütleri
-- İki yönde transfer tamamlanır; aynı mesaj ikinci kez işlenemez.
-- Tek klasik veya tek PQ imzayla, ya da iki türden yalnızca biriyle transfer geçmez.
-- Her gruptan bir imzacı kapalıyken köprü çalışır.
-- Finality durursa transfer bekler, sonra tamamlanır.
-- Basılan miktar kilitli miktarı aşmaz.
+## Acceptance criteria
+- Transfers complete in both directions; the same message cannot be processed twice.
+- A transfer does not pass with a single classical or a single PQ signature, or with only one of the two kinds.
+- The bridge works with one signer of each group down.
+- If finality stops, the transfer waits and completes later.
+- The minted amount never exceeds the locked amount.
 
-## Güven sınırları (sitede açıkça yazılacak)
-- Bütün imzacıları tek kişi işletirse köprü o kişiye güvenir.
-- Kontrat yöneticisi kuralları değiştirebilir; anahtarı sunucuda tutulmaz.
-- Cüzdan imzaları, yönetici anahtarı ve Sepolia klasiktir: "tamamen kuantum güvenli" denmez.
-- ML-DSA doğrulayıcı denetlenmemiştir.
+## Trust limits (to be stated openly on the site)
+- If one person runs all signers, the bridge trusts that person.
+- The contract owner can change the rules; the owner key is not kept on a server.
+- Wallet signatures, the owner key and Sepolia are classical: never say "fully quantum safe".
+- The ML-DSA verifier is unaudited.

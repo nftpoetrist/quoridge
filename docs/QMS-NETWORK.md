@@ -1,46 +1,46 @@
-# QMS Network: bilgi notu
+# QMS Network: notes
 
-Son kontrol: 19 Aralık 2026. "Ölçüldü" = bizzat sorgulandı. "Doküman" = docs.qms.finance. "Doğrulanmadı" = paylaşılan özetten.
+Last checked: 19 December 2026. "Measured" = we queried it ourselves. "Docs" = docs.qms.finance. "Unverified" = from a shared summary.
 
-## Bağlantı
+## Connection
 | | |
 |---|---|
-| Chain ID | 19480 (`0x4c18`), ölçüldü |
+| Chain ID | 19480 (`0x4c18`), measured |
 | RPC | https://rpc.testnet.qms.finance · wss://rpc.testnet.qms.finance |
 | Explorer | https://testnet.qmsscan.io (Blockscout) |
-| Faucet | https://faucet.testnet.qms.finance (10 QMS/istek, 24 saatte 4 istek: doğrulanmadı) |
+| Faucet | https://faucet.testnet.qms.finance (10 QMS per request, 4 requests per 24 hours: unverified) |
 | Status | https://status.testnet.qms.finance |
-| Docs | https://docs.qms.finance · LLM sürümü: https://docs.qms.finance/llms-full.txt |
+| Docs | https://docs.qms.finance · LLM version: https://docs.qms.finance/llms-full.txt |
 | Node | https://github.com/qmsfinance/qms-testnet |
 
-## Teknik gerçekler
-- EVM uyumlu (Reth fork), Osaka hard fork. Solidity hedefi `prague` veya `osaka`. (doküman)
-- Hedef blok süresi 10 sn (doküman); explorer ortalaması 11,3 sn (ölçüldü).
-- `finalized` son bloğun 2-3 blok, 23-35 sn gerisinde (6 örnek, ölçüldü). `safe` = `finalized`. Finality durursa bloklar üretilmeye devam eder, etiket yerinde kalır. (doküman)
-- Finality imzası hibrit: ML-DSA-44 + Ed25519. İzinli finalizer seti, QMS Network veya ona bağlı kurumlar işletiyor. (doküman)
-- Hesaplar hâlâ klasik Ethereum imzası kullanıyor; PQ hesap yok. (doküman)
-- Blob tx yok. `PREVRANDAO` her zaman 0, rastgelelik için kullanılamaz. (doküman)
-- Blok gas limiti 36M. Multicall3 ve CREATE2 deployer kurulu. (ölçüldü)
-- `0x12`-`0x15` adreslerinde yanıt veren bir precompile görülmedi. (ölçüldü)
-- Testnet her an sıfırlanabilir. (doküman)
+## Technical facts
+- EVM compatible (Reth fork), Osaka hard fork. Solidity target `prague` or `osaka`. (docs)
+- Target block time 10 s (docs); explorer average 11.3 s (measured).
+- `finalized` is 2-3 blocks, 23-35 s behind the latest block (6 samples, measured). `safe` = `finalized`. If finality stops, blocks are still produced and the tag stays where it is. (docs)
+- Finality signatures are hybrid: ML-DSA-44 + Ed25519. The finalizer set is permissioned and run by QMS Network or affiliated organizations. (docs)
+- Accounts still use classical Ethereum signatures; there are no PQ accounts. (docs)
+- No blob transactions. `PREVRANDAO` is always 0 and cannot be used for randomness. (docs)
+- Block gas limit 36M. Multicall3 and the CREATE2 deployer are installed. (measured)
+- No responding precompile was seen at addresses `0x12`-`0x15`. (measured)
+- The testnet can be reset at any time. (docs)
 
-## Kısıtlar (ölçüldü)
-- Halka açık RPC'de `eth_getLogs` en fazla 100 blok.
-- `eth_getProof` `finalized` blok için bile reddedildi.
-- `debug`/`trace` yok. (doküman)
-- QMS node imajları yalnızca x86-64; 200 GB SSD, 4-8 GB RAM. (doküman)
+## Limits (measured)
+- `eth_getLogs` on the public RPC covers at most 100 blocks.
+- `eth_getProof` was rejected even for the `finalized` block.
+- No `debug`/`trace`. (docs)
+- QMS node images are x86-64 only; 200 GB SSD, 4-8 GB RAM. (docs)
 
-## Madencilik (QUBO) verisi: ölçüldü
-Dokümanda yok, explorer'ın kendi kullandığı uçlar. Haber verilmeden değişebilir. CORS başlığı görülmedi, tarayıcı yerine sunucudan çağrılmalı.
-- `https://testnet.qmsscan.io/v1/blocks/{n}/qubo`: çözüm, skor, problem hash'i, beacon root
-- `https://testnet.qmsscan.io/v1/blocks/{n}/qubo/instance`: problemin tamamı, gzip'li MatrixMarket, ~4,3 MB, 1024x1024
+## Mining (QUBO) data: measured
+Not in the docs; these are the endpoints the explorer itself uses. They can change without notice. No CORS header was seen, so call them from a server rather than the browser.
+- `https://testnet.qmsscan.io/v1/blocks/{n}/qubo`: solution, score, problem hash, beacon root
+- `https://testnet.qmsscan.io/v1/blocks/{n}/qubo/instance`: the full problem, gzipped MatrixMarket, ~4.3 MB, 1024x1024
 
-Blok 169254 için yapılan kontroller:
-- Skor `x^T Q x` ile yeniden hesaplandı, explorer'daki değerle birebir aynı.
-- `beacon_block_root`, 169255'in `parentBeaconBlockRoot` alanıyla aynı.
-- Problem hash'inin nasıl hesaplandığı bilinmiyor, doğrulanmadı.
-- v1'de problemler rastgele üretiliyor; müşteri problemleri v2 ile gelecek. "Gerçek dünya problemi çözüldü" denmemeli. (doküman)
+Checks made for block 169254:
+- The score was recomputed as `x^T Q x` and matches the explorer exactly.
+- `beacon_block_root` equals the `parentBeaconBlockRoot` field of 169255.
+- How the problem hash is computed is unknown and was not verified.
+- In v1 the problems are generated randomly; customer problems come with v2. Do not say "solved a real-world problem". (docs)
 
-## Doğrulanmadı (paylaşılan özet)
-Mainnet hedefi 2027 ilk yarı · DWF Labs 2,5M$ pre-seed · PQ smart account'lar 2027 1. çeyrek · Builder Program Cohort II son başvuru 31 Aralık 2026 (https://qms.finance/builders-program) · X: https://x.com/QMSNetwork
-Resmî köprü yok deniyor; kısa web aramasında da bulunamadı, bu kesin kanıt değil.
+## Unverified (shared summary)
+Mainnet target first half of 2027 · DWF Labs $2.5M pre-seed · PQ smart accounts Q1 2027 · Builder Program Cohort II applications close 31 December 2026 (https://qms.finance/builders-program) · X: https://x.com/QMSNetwork
+There is said to be no official bridge; a short web search did not find one either, which is not proof.
