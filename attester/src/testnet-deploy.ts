@@ -1,16 +1,20 @@
 // Deploys the bridge to Sepolia and QMS Testnet. Reads the deployer key from HYP_KEY.
 // Every finished step is recorded in state.json, so a failed run can simply be repeated.
+// Always shows the plan and waits for a typed yes. Only --local skips that, and it refuses to run
+// unless every RPC is on this computer.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { bytesToHex, createWalletClient, formatEther, hexToBytes, http, parseEther, type Address, type Hex } from 'viem';
+import { bytesToHex, createWalletClient, formatEther, hexToBytes, http, parseEther, type Hex } from 'viem';
 import { nonceManager, privateKeyToAccount } from 'viem/accounts';
+import { asset, assetIds, parseRouters, routeConfig, type RouteSide } from './assets.ts';
 import { artifact, deployPqIsm } from './deploy-pq.ts';
 import { pqKeyFromSeed, readSecretFile } from './keys.ts';
 import {
-  chains, coreAddress, DAILY_LIMIT, dir, GATEWAY_PORT, hyperlaneCli, indexes, keyFile, names, pairs, publicClient,
-  readState, registry, relayerKeyFile, root, saveState, testerKeyFile, THRESHOLD, WARP_ID, type ChainName,
+  chains, coreAddress, dir, GATEWAY_PORT, hyperlaneCli, indexes, keyFile, names, pairs, publicClient,
+  readState, registry, relayerKeyFile, root, saveState, testerKeyFile, THRESHOLD, warpId, type ChainName,
 } from './testnet.ts';
 
 const key = process.env.HYP_KEY as Hex | undefined;
@@ -18,6 +22,9 @@ delete process.env.HYP_KEY; // only the Hyperlane CLI gets it back, explicitly
 if (!key) throw new Error('HYP_KEY is not set');
 const account = privateKeyToAccount(key, { nonceManager });
 const owner = account.address;
+const local = process.argv.includes('--local');
+const remoteRpc = names.flatMap((n) => chains[n].rpcUrls).find((url) => new URL(url).hostname !== '127.0.0.1');
+if (local && remoteRpc) throw new Error(`--local is only for chains on this computer, not for ${remoteRpc}`);
 const client = { sepolia: publicClient('sepolia'), qmstestnet: publicClient('qmstestnet') };
 
 const state = readState();
@@ -29,6 +36,13 @@ const FUNDING: Record<ChainName, { relayer: bigint; validator: bigint; tester: b
   sepolia: { relayer: parseEther('0.1'), validator: parseEther('0.005'), tester: parseEther('0.02') },
   qmstestnet: { relayer: parseEther('1'), validator: parseEther('0.05'), tester: parseEther('0.2') },
 };
+/** The wallets to pay on one chain, as key file and target balance. */
+function fundingTargets(n: ChainName): [string, bigint][] {
+  return [
+    [relayerKeyFile, FUNDING[n].relayer], [testerKeyFile, FUNDING[n].tester],
+    ...indexes.map((i): [string, bigint] => [keyFile('ecdsa', n, i), FUNDING[n].validator]),
+  ];
+}
 
 function hyperlane(log: string, args: string[]): Promise<void> {
   const fd = openSync(`${dir}/${log}`, 'a');
@@ -48,19 +62,44 @@ for (const n of names) {
   console.log(`${chains[n].displayName}: ${formatEther(before[n])} ${chains[n].symbol}`);
 }
 
-// With --confirm, show what is about to happen and wait for a typed yes.
-if (process.argv.includes('--confirm')) {
-  const gwei = 10n ** 9n;
-  console.log(`\nSigner and owner: ${owner}\nPlan for each chain: Hyperlane core, PQ security module, token route and gas money for the services. Sepolia also gets tUSD.`);
+/** Gas of each step, rounded up from the rehearsal. Sepolia charges far more for new contracts (EIP-8037). */
+const GAS: Record<ChainName, { core: bigint; token: bigint; pq: bigint; route: bigint }> = {
+  sepolia: { core: 200_000_000n, token: 10_000_000n, pq: 180_000_000n, route: 80_000_000n },
+  qmstestnet: { core: 30_000_000n, token: 0n, pq: 25_000_000n, route: 12_000_000n },
+};
+
+// Show what is about to happen and wait for a typed yes.
+if (!local) {
+  const missing = assetIds.filter((id) => !state.bridges[id]?.routers);
+  console.log(`\nSigner and owner: ${owner}`);
+  console.log(`Records and keys: ${dir}`);
   let enough = true;
+  let steps = 0;
   for (const n of names) {
-    const price = await client[n].getGasPrice();
-    const fees = 65_000_000n * (price > gwei ? price : gwei); // gas measured in the rehearsal; tips were about 1 gwei
-    const services = FUNDING[n].relayer + FUNDING[n].tester + FUNDING[n].validator * BigInt(indexes.length);
-    console.log(`${chains[n].displayName}: about ${formatEther(fees)} ${chains[n].symbol} in fees (if nothing is deployed yet) + ${formatEther(services)} ${chains[n].symbol} to our own service wallets`);
-    // A repeated run has already paid for most of this.
-    if (!state.core[n] && before[n] < services + fees + fees / 2n) { enough = false; console.log('  Balance is too low.'); }
+    const plan: [string, bigint][] = [];
+    if (!state.core[n]) plan.push(['Hyperlane core', GAS[n].core]);
+    if (n === 'sepolia' && !state.token) plan.push(['tUSD test token', GAS[n].token]);
+    if (!state.routes[pairs.find(([, destination]) => destination === n)![0]]) plan.push(['PQ security module', GAS[n].pq]);
+    for (const id of missing) {
+      const { home, symbol, dailyLimit } = asset(id);
+      plan.push([names[home] === n ? `${id} vault, at most ${dailyLimit} ${id} per day and direction` : `${symbol} token for ${id}`, GAS[n].route]);
+    }
+    let services = 0n;
+    for (const [file, target] of fundingTargets(n)) {
+      const balance = await client[n].getBalance({ address: privateKeyToAccount(readSecretFile(file)).address });
+      if (balance < target / 2n) services += target - balance;
+    }
+    const gas = plan.reduce((sum, [, g]) => sum + g, 0n);
+    const fees = gas * await client[n].getGasPrice();
+    steps += plan.length + (services ? 1 : 0);
+    console.log(`\n${chains[n].displayName}, through ${new URL(chains[n].rpcUrls[0]!).host}`);
+    for (const [what, g] of plan) console.log(`  deploy ${what} (~${g / 1_000_000n}M gas)`);
+    if (!plan.length) console.log('  nothing to deploy');
+    console.log(`  fees: about ${formatEther(fees)} ${chains[n].symbol} at the current gas price`);
+    console.log(`  to our own service wallets: ${formatEther(services)} ${chains[n].symbol}`);
+    if (before[n] < services + fees * 2n) { enough = false; console.log('  The balance is too low.'); } // the price may double meanwhile
   }
+  if (!steps) { console.log('\nEverything is already deployed.'); process.exit(0); }
   if (!enough) process.exit(1);
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
   const answer = await prompt.question('\nSend these transactions to the real testnets? Type "yes" to continue: ');
@@ -132,57 +171,34 @@ for (const [origin, destination] of pairs) {
   console.log(`PQ security module on ${destination}: ${state.routes[origin].ism}`);
 }
 
-// 4. Token route. All four checks must pass.
-if (!state.routers) {
-  const validator = (origin: ChainName, i: number) => privateKeyToAccount(readSecretFile(keyFile('ecdsa', origin, i))).address;
-  const security = (origin: ChainName) => `
-  interchainSecurityModule:
-    type: staticAggregationIsm
-    threshold: 4
-    modules:
-      - type: messageIdMultisigIsm
-        threshold: ${THRESHOLD}
-        validators: [${indexes.map((i) => `'${validator(origin, i)}'`).join(', ')}]
-      - '${state.routes[origin]!.ism}'
-      - type: rateLimitedIsm
-        maxCapacity: '${DAILY_LIMIT}'
-        owner: '${owner}'
-      - type: pausableIsm
-        owner: '${owner}'
-        paused: false`;
-  const base = `${registry}/deployments/warp_routes/${WARP_ID}`;
-  mkdirSync(`${base}/..`, { recursive: true });
-  writeFileSync(`${base}-deploy.yaml`, `sepolia:
-  type: collateral
-  token: '${state.token}'
-  owner: '${owner}'${security('qmstestnet')}
-qmstestnet:
-  type: synthetic
-  name: Quoridge Test USD
-  symbol: qtUSD
-  decimals: 18
-  owner: '${owner}'${security('sepolia')}
-`);
-  await hyperlane('warp.log', ['warp', 'deploy', '-w', WARP_ID]);
-  const entries = readFileSync(`${base}-config.yaml`, 'utf8').split(/^  - /m);
-  const router = (n: ChainName): Address => {
-    const found = /addressOrDenom: "(0x[0-9a-fA-F]{40})"/.exec(entries.find((e) => e.includes(`chainName: ${n}\n`)) ?? '')?.[1];
-    if (!found) throw new Error(`No router for ${n} in the route config`);
-    return found as Address;
-  };
-  state.routers = { sepolia: router('sepolia'), qmstestnet: router('qmstestnet') };
-  saveState(state);
+// 4. Token routes, one per asset
+const side = (chain: ChainName, origin: ChainName): RouteSide => ({
+  chain, pqIsm: state.routes[origin]!.ism, merkleTreeHook: coreAddress(chain, 'merkleTreeHook'),
+  validators: indexes.map((i) => privateKeyToAccount(readSecretFile(keyFile('ecdsa', origin, i))).address),
+});
+for (const id of assetIds) {
+  if (!state.bridges[id]?.routers) {
+    // Recorded first: signers must not miss a transfer that is sent right after the deployment.
+    const [a, b] = await Promise.all(names.map(async (n) => Number(await client[n].getBlockNumber())));
+    const bridge = state.bridges[id] ??= { startBlock: { sepolia: a!, qmstestnet: b! } };
+    saveState(state);
+    const base = `${registry}/deployments/warp_routes/${warpId(id)}`;
+    mkdirSync(dirname(base), { recursive: true });
+    writeFileSync(`${base}-deploy.yaml`, routeConfig(id, [side('sepolia', 'qmstestnet'), side('qmstestnet', 'sepolia')], {
+      owner, threshold: THRESHOLD, limit: asset(id).dailyLimit * 10n ** 18n, token: asset(id).native ? undefined : state.token,
+    }));
+    await hyperlane(`warp-${id}.log`, ['warp', 'deploy', '-w', warpId(id)]);
+    bridge.routers = parseRouters(readFileSync(`${base}-config.yaml`, 'utf8'), names);
+    saveState(state);
+  }
+  const { sepolia, qmstestnet } = state.bridges[id]!.routers!;
+  console.log(`${id} routers: sepolia ${sepolia}, qmstestnet ${qmstestnet}`);
 }
-console.log(`Token routers: sepolia ${state.routers.sepolia}, qmstestnet ${state.routers.qmstestnet}`);
 
 // 5. Gas money. Tops up to the target, so repeating this step does not pay twice.
 for (const n of names) {
   const wallet = createWalletClient({ account, transport: http(chains[n].rpcUrls[0]) });
-  const targets: [string, bigint][] = [
-    [relayerKeyFile, FUNDING[n].relayer], [testerKeyFile, FUNDING[n].tester],
-    ...indexes.map((i): [string, bigint] => [keyFile('ecdsa', n, i), FUNDING[n].validator]),
-  ];
-  for (const [file, target] of targets) {
+  for (const [file, target] of fundingTargets(n)) {
     const to = privateKeyToAccount(readSecretFile(file)).address;
     const balance = await client[n].getBalance({ address: to });
     if (balance >= target / 2n) continue;

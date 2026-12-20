@@ -16,8 +16,8 @@ mkdir -p ~/.qms-bridge-tools && (cd ~/.qms-bridge-tools && npm init -y && npm in
 (cd hyperlane && npm ci) && (cd attester && npm ci)
 
 scripts/local-chains.sh start   # two local chains
-scripts/local-deploy.sh         # Hyperlane, test token, security modules, bridge route
-node attester/test/e2e.ts       # two-way transfer and attack tests
+scripts/local-deploy.sh         # Hyperlane, test token, security modules, routes for tUSD, ETH and QMS
+node attester/test/e2e.ts       # two-way transfers and attack tests for every asset; add an asset name for one
 node attester/test/agents-e2e.ts <folder>  # optional: with the official Hyperlane agents, see below
 scripts/local-chains.sh stop
 
@@ -42,9 +42,13 @@ The bridge form only previews a transfer; sending is not implemented yet. The fo
 ## Real testnets
 
 ```bash
-node attester/test/testnet-rehearsal.ts <wallet address>  # full rehearsal on forks, sends no real transactions
+node attester/test/testnet-rehearsal.ts [folder]  # full rehearsal on forks, sends no real transactions
 scripts/testnet.sh deploy    # shows the plan, asks for approval, deploys and checks
-scripts/testnet.sh start     # services; also: status, transfer, stop, check
+scripts/testnet.sh start     # services; also: status, transfer [asset], stop, check
 ```
+
+Turn on the computer's firewall before starting the services: the official agents listen on ports 9100-9106 on every network interface, without a login.
+
+Give the rehearsal a folder with a checkout of the version that is live (with `contracts` and `attester/node_modules` in it) to rehearse upgrading it.
 
 The ML-DSA verifier is unaudited research code. Do not use it with real assets.

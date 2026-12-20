@@ -2,7 +2,8 @@
 // Usage: node attester/test/agents-e2e.ts <directory with the binaries>
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, rmSync, writeFileSync } from 'node:fs';
+import { asset, assetIds, type AssetId } from '../src/assets.ts';
 import { createPublicClient, createWalletClient, http, pad, parseAbi, parseEther, parseEventLogs, toHex, type Address, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { agentConfig, relayerWhitelist } from '../src/agents.ts';
@@ -11,7 +12,7 @@ import { readSecretFile } from '../src/keys.ts';
 import { dispatchAbi, parseMessage } from '../src/message.ts';
 import { startSigner } from '../src/signer.ts';
 import { startProxy } from './anvil-proxy.ts';
-import { chains, coreAddress, dev, GATEWAY_PORT, keyFile, pairs, readDeployment, root, SIGNERS, THRESHOLD, type ChainName } from './local.ts';
+import { chains, coreAddress, dev, GATEWAY_PORT, keyFile, names, pairs, readDeployment, readRouters, root, SIGNERS, THRESHOLD, type ChainName } from './local.ts';
 
 const bin = process.argv[2];
 if (!bin) throw new Error('Usage: node attester/test/agents-e2e.ts <directory with validator and relayer>');
@@ -24,11 +25,10 @@ const abi = parseAbi([
   'function claim()', 'function approve(address,uint256) returns (bool)', 'function balanceOf(address) view returns (uint256)',
   'function totalSupply() view returns (uint256)', 'function transferRemote(uint32,bytes32,uint256) payable returns (bytes32)',
 ]);
-const names = Object.keys(chains) as ChainName[];
 const client = Object.fromEntries(names.map((n) => [n, createPublicClient({ transport: http(chains[n].rpc), pollingInterval: 200 })])) as Record<ChainName, any>;
 const wallet = Object.fromEntries(names.map((n) => [n, createWalletClient({ account: dev, transport: http(chains[n].rpc) })])) as Record<ChainName, any>;
-async function write(chain: ChainName, address: Address, functionName: string, args: unknown[] = []) {
-  const hash = await wallet[chain].writeContract({ chain: null, address, abi, functionName, args });
+async function write(chain: ChainName, address: Address, functionName: string, args: unknown[] = [], value = 0n) {
+  const hash = await wallet[chain].writeContract({ chain: null, address, abi, functionName, args, value });
   const receipt = await client[chain].waitForTransactionReceipt({ hash });
   assert.equal(receipt.status, 'success', functionName);
   return receipt;
@@ -39,12 +39,8 @@ async function rpc(chain: ChainName, method: string, params: unknown[]) {
   await client[chain].request({ method, params });
 }
 
-const config = readFileSync(`${root}hyperlane/registry/deployments/warp_routes/tUSD/local-config.yaml`, 'utf8');
-const field = (chain: ChainName, name: string) =>
-  new RegExp(`(?:^|\\s)${name}: "(0x[0-9a-fA-F]{40})"`).exec(config.split(/^  - /m).find((p) => p.includes(`chainName: ${chain}`))!)![1] as Address;
-const router = { localsepolia: field('localsepolia', 'addressOrDenom'), localqms: field('localqms', 'addressOrDenom') };
-const token = field('localsepolia', 'collateralAddressOrDenom');
-const { routes } = readDeployment();
+const { routes, token } = readDeployment();
+const routers = Object.fromEntries(assetIds.map((id) => [id, readRouters(id)])) as Record<AssetId, Record<ChainName, Address>>;
 const indexes = [...Array(SIGNERS).keys()];
 
 writeFileSync(`${dir}/config.json`, JSON.stringify(agentConfig(names.map((n) => ({
@@ -89,7 +85,7 @@ try {
     const port = 8600 + p * 10 + i;
     const signer = await startSigner({
       route: routes[origin], rpcUrls: [chains[origin].rpc], finality: 'finalized', seed: readSecretFile(keyFile('pq', origin, i)),
-      originRouter: router[origin], destinationRouter: router[destination], startBlock: 0n,
+      paths: assetIds.map((id) => ({ originRouter: routers[id][origin], destinationRouter: routers[id][destination], startBlock: 0n })),
       dataDir: `${dir}/pq-${origin}-${i}`, port, pollMs: 500, maxLogRange: 100n,
     });
     stops.push(() => signer.stop());
@@ -114,30 +110,40 @@ try {
   run('relayer', 'relayer', {
     HYP_RELAYCHAINS: names.join(','), HYP_DB: `${dir}/db-relayer`, HYP_DEFAULTSIGNER_KEY: relayerKey,
     HYP_ALLOWLOCALCHECKPOINTSYNCERS: 'true', HYP_IGPINDEXINGENABLED: 'false', HYP_GASPAYMENTENFORCEMENT: '[{"type":"none"}]',
-    HYP_WHITELIST: relayerWhitelist(pairs.map(([o, d]) => ({ origin: chains[o].domain, sender: router[o], destination: chains[d].domain, recipient: router[d] }))),
+    HYP_WHITELIST: relayerWhitelist(assetIds.flatMap((id) => pairs.map(([o, d]) => ({ origin: chains[o].domain, sender: routers[id][o], destination: chains[d].domain, recipient: routers[id][d] })))),
     HYP_METRICSPORT: String(metrics++),
   });
 
   await write('localsepolia', token, 'claim');
-  await write('localsepolia', token, 'approve', [router.localsepolia, 2n ** 256n - 1n]);
+  await write('localsepolia', token, 'approve', [routers.tUSD.localsepolia, 2n ** 256n - 1n]);
 
   // Follows this exact message, so a leftover from an earlier run cannot pass the test.
-  async function transfer(origin: ChainName, destination: ChainName, amount: string, label: string) {
-    const receipt = await write(origin, router[origin], 'transferRemote', [chains[destination].domain, pad(dev.address), parseEther(amount)]);
+  async function transfer(id: AssetId, origin: ChainName, destination: ChainName, amount: string) {
+    const wei = parseEther(amount);
+    const receipt = await write(origin, routers[id][origin], 'transferRemote', [chains[destination].domain, pad(dev.address), wei], asset(id).native && names[asset(id).home] === origin ? wei : 0n);
     const [log] = parseEventLogs({ abi: dispatchAbi, logs: receipt.logs });
-    const { id } = parseMessage((log as any).args.message);
-    const delivered = () => client[destination].readContract({ address: coreAddress(destination, 'mailbox'), abi: parseAbi(['function delivered(bytes32) view returns (bool)']), functionName: 'delivered', args: [id] });
+    const { id: messageId } = parseMessage((log as any).args.message);
+    const delivered = () => client[destination].readContract({ address: coreAddress(destination, 'mailbox'), abi: parseAbi(['function delivered(bytes32) view returns (bool)']), functionName: 'delivered', args: [messageId] });
     assert.equal(await delivered(), false);
-    await until(label, 60, delivered);
+    await until(`${amount} ${id} from ${origin} to ${destination}, delivered by the official relayer`, 60, delivered);
   }
-  const supply = await read('localqms', router.localqms, 'totalSupply');
-  await transfer('localsepolia', 'localqms', '20', '20 tUSD delivered to QMS by the official relayer');
-  assert.equal(await read('localqms', router.localqms, 'totalSupply'), supply + parseEther('20'));
-  await transfer('localqms', 'localsepolia', '12', '12 tUSD returned to Sepolia by the official relayer');
-  assert.equal(await read('localqms', router.localqms, 'totalSupply'), supply + parseEther('8'));
-
-  assert.equal(await read('localsepolia', token, 'balanceOf', [router.localsepolia]), await read('localqms', router.localqms, 'totalSupply'));
-  console.log('PASS  minted equals locked\nAll checks passed.');
+  // All assets at the same time, as on the real bridge.
+  await Promise.all(assetIds.map(async (id) => {
+    const home = names[asset(id).home], remote = names[1 - asset(id).home]!;
+    const state = async () => {
+      const locked = asset(id).native ? await client[home].getBalance({ address: routers[id][home] }) : await read(home, token, 'balanceOf', [routers[id][home]]);
+      return { locked: locked as bigint, minted: await read(remote, routers[id][remote], 'totalSupply') };
+    };
+    const before = await state();
+    await transfer(id, home, remote, '20');
+    assert.equal((await state()).minted, before.minted + parseEther('20'));
+    await transfer(id, remote, home, '12');
+    const after = await state();
+    assert.deepEqual(after, { locked: before.locked + parseEther('8'), minted: before.minted + parseEther('8') });
+    assert.ok(after.minted <= after.locked);
+    console.log(`PASS  ${id}: minted and locked moved together`);
+  }));
+  console.log('All checks passed.');
 } finally {
   stopping = true;
   for (const c of children) c.kill('SIGTERM');

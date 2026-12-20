@@ -8,7 +8,7 @@ A test bridge between Sepolia and QMS Testnet with hybrid (classical + post-quan
 ## Flow
 ```
 Sepolia                         Off chain                           QMS Testnet
-test token is locked ──> 3 validators (ECDSA, 2/3)  ──┐
+asset is locked     ──> 3 validators (ECDSA, 2/3)  ──┐
                      ──> 3 PQ signers (ML-DSA, 2/3) ──┴─> relayer ──> 4 checks ──> qToken is minted
 lock is released <── 4 checks <── relayer <── same setup <────────── qToken is burned
 ```
@@ -19,15 +19,43 @@ Validators and PQ signers sign QMS messages once they are `finalized`, and Sepol
 |---|---|---|
 | 2/3 classical signatures | Multisig ISM | Hyperlane, ready-made |
 | 2/3 post-quantum signatures | Offchain Lookup ISM + ML-DSA-44 verifier | Our contract, `QuoridgePqIsm` |
-| Daily limit | Rate Limit ISM | Hyperlane, ready-made |
-| Emergency stop | Pausable ISM | Hyperlane, ready-made |
+| Daily limit, one per asset | Rate Limit ISM | Hyperlane, ready-made |
+| Emergency stop, one per asset | Pausable ISM | Hyperlane, ready-made |
 
 Replay protection is in the Hyperlane Mailbox.
-The PQ signature is bound to: protocol tag, deployment ID, origin chain, origin Mailbox, destination chain, message ID. The deployment ID is random for every deployment: if the testnet is reset, old signatures do not pass.
+The PQ signature is bound to: protocol tag, deployment ID, origin chain, origin Mailbox, destination chain, message ID. The deployment ID is random for every PQ module. If a testnet is reset, old signatures stop passing only once the module on the other chain is deployed again too.
 PQ keys are derived from a 32-byte seed and compared byte for byte with the copy on chain. This check is mandatory (`contracts/lib/evm-ml-dsa-verifier/docs/SAFETY.md`, section 3).
 
 ## Token model
-Lock and mint: no liquidity pool. The first token is our own `tUSD` test token, `qtUSD` on QMS. Later, test QMS as `wQMS` on Sepolia.
+Lock and mint: no liquidity pool and no swap. The real asset is locked on its own chain and the same amount is minted on the other one. Going back burns the minted token and releases the original.
+
+| Asset | Locked on | Minted on the other chain | Daily limit per direction |
+|---|---|---|---|
+| tUSD (our test token) | Sepolia | `qtUSD` on QMS | 10,000 |
+| ETH (Sepolia's own coin, "SepoliaETH" on the site) | Sepolia | `qETH`, "Quoridge Sepolia ETH", on QMS | 5 |
+| QMS (QMS Testnet's own coin) | QMS | `qQMS`, "Quoridge QMS", on Sepolia | 500 |
+
+The limit refills continuously over 24 hours. Starting from a full limit, up to about twice the amount can pass within one day.
+
+The prefix q means Quoridge. These are our tokens, not official versions of ETH or QMS. A token called WQMS already exists on QMS, so that name is not used.
+
+The list is in `attester/src/assets.ts`. The local tests and the testnet deployment both build their routes from it.
+
+**Each asset has its own route:** a vault, a minted token, a daily limit and an emergency stop per direction. Stopping one asset does not stop the others. **Shared by all assets:** the Mailboxes, the validators, the PQ signers with their module on chain, the gateway and the relayer. The PQ module is bound to the pair of chains and not to a token, so a new asset needs no new PQ module.
+
+**Rules for several assets**
+- A PQ signer signs only a message from a router to its own counterpart. A message from the router of one asset to the router of another is never signed, and it does not stop the signer.
+- The contracts refuse such a message as well, even with every signature valid: a router accepts only its one enrolled counterpart.
+- A signer that learns about a new route reads it from the block the route was deployed in, even if it is already past that block. Otherwise transfers sent before the restart would wait forever.
+
+**Limit when sending (ETH and QMS):** the same daily limit is also applied on the sending side. Without it an amount above the whole limit would be locked and could never be delivered. The tUSD route was deployed before this and does not have it; the site must refuse such amounts there.
+
+**Backing:** minted tokens do not exceed the locked amount, with one exception: a Sepolia reorg deeper than 8 blocks could undo a lock that was already minted (see `docs/STATUS.md`). The vault can hold more, because anyone can send coins straight to it; those cannot be taken back.
+
+**Known limits of coins (ETH, QMS)**
+- A return transfer to a contract that does not accept coins cannot be delivered, and it stays stuck. The site should send only to the user's own wallet by default.
+- Paying too much is safe: the rest goes back in the same transaction.
+- The owner could allow a "rebalancer" to move locked assets. None is set, and `testnet.sh check` verifies this.
 
 ## Components
 1. `contracts/`: `TestUSD`, `QuoridgePqIsm` and their tests; pinned ML-DSA verifier
@@ -45,7 +73,7 @@ Origin/destination tx, finality time, classical and PQ signatures (verified agai
 ## Verified foundations
 - QMS is not in the Hyperlane registry: we deploy Hyperlane on the QMS side ourselves. It exists on Sepolia.
 - The Hyperlane agent code supports the `finalized` tag.
-- The relayer supports the Offchain Lookup ISM: it should not need changes.
+- The relayer supports the Offchain Lookup ISM: it needs no changes when the gateway has a public address. For a local gateway we patch one check, see below.
 - ML-DSA-44 verification: Fireblocks states 1,226,311 gas; key registration ~4.11M gas, once. MIT licensed, **unaudited research code**. https://github.com/fireblocks-labs/evm-ml-dsa-verifier
 - Licenses: Hyperlane is Apache 2.0.
 
@@ -55,12 +83,15 @@ Origin/destination tx, finality time, classical and PQ signatures (verified agai
 | 1 ML-DSA verification, simulated on live QMS Testnet | 1,339,552 |
 | 1 ML-DSA verification, simulated on live Sepolia | 1,335,318 |
 | One delivery with all checks (2 PQ + 2 classical signatures), local | ~2.85M |
-| Deploying the PQ module, per chain, local | ~24.6M (several transactions) |
+| One delivery under Amsterdam rules (Sepolia side), local | 3.0-3.2M |
+| Deploying the PQ module on QMS, local | ~24.6M (several transactions) |
+| Deploying the PQ module on Sepolia, local with Amsterdam rules | ~176M (several transactions) |
+| Adding one native asset: Sepolia / QMS, on forks | 71-78M / 11-12M |
 
 QMS block limit 36M, Osaka limit per transaction 16.7M. Simulation: `node attester/test/live-gas.ts`
 
 ## Not proven yet
-- The official agents (`agents-v4.0.0`) were tried only locally. The relayer had one change: permission for a gateway on a local address (`hyperlane/agents/allow-loopback-local-test.patch`). While the services run on the Mac, this patched version is also used on testnet; after moving to a server we switch to the unmodified official version.
+- The unmodified official relayer. The agents (`agents-v4.0.0`) run on the real testnets, but our relayer has one change: permission for a gateway on a local address (`hyperlane/agents/allow-loopback-local-test.patch`). While the services run on the Mac, this patched version is also used on testnet; after moving to a server we switch to the unmodified official version.
 - On QMS all signers trust the single known public RPC. If it lies, it fools the classical and the PQ signers alike. This needs our own node.
 - The owner of the bridge route can change these checks. The owner key should be a multisig.
 
@@ -74,15 +105,15 @@ QMS block limit 36M, Osaka limit per transaction 16.7M. Simulation: `node attest
 ## Open questions and decision gates
 | Question | How to measure | If not |
 |---|---|---|
-| Does Hyperlane work on QMS? (it worked locally with the official agents) | Stage 3 | A small custom contract with the same 2/3 logic |
-| Does the relayer work with the 100-block log limit? | Stage 3 | A dRPC key or our own node |
+| ✅ Does Hyperlane work on QMS? Yes, two real round trips | Stage 3 | |
+| Does the relayer keep working with the 100-block log limit? It did for two round trips | A long run | A dRPC key or our own node |
 | Is the QMS finality proof available externally? | Node API or ask the team | The Passport shows only the `finalized` state |
 
 ## Stages
 0. ✅ Tools: Foundry (already installed), Hyperlane CLI, git repo. Docker would be needed only for the validator/relayer agents
 1. ✅ Two-way transfer on two local chains (`attester/test/e2e.ts`)
 2. ✅ Four checks, PQ ISM, attack tests, gas measurements
-3. Real two-way transfer between Sepolia and QMS Testnet
+3. ✅ Real two-way transfer between Sepolia and QMS Testnet (tUSD; ETH and QMS are not deployed yet)
 4. Site, Passport, security panel
 5. Failure scenarios, monitoring, move to a server
 6. Demo, open source, Builder Program application
@@ -92,7 +123,7 @@ QMS block limit 36M, Osaka limit per transaction 16.7M. Simulation: `node attest
 - A transfer does not pass with a single classical or a single PQ signature, or with only one of the two kinds.
 - The bridge works with one signer of each group down.
 - If finality stops, the transfer waits and completes later.
-- The minted amount never exceeds the locked amount.
+- The minted amount never exceeds the locked amount, as long as no Sepolia reorg is deeper than 8 blocks.
 
 ## Trust limits (to be stated openly on the site)
 - If one person runs all signers, the bridge trusts that person.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploys Hyperlane, the test token, the security modules and the tUSD route to fresh local chains.
+# Deploys Hyperlane, the test token, the security modules and the token routes to fresh local chains.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Publicly known Anvil development key. Never use it on a real network.
@@ -10,13 +10,13 @@ CAST="$(command -v cast || echo "$HOME/.foundry/bin/cast")"
 HYP="$HOME/.qms-bridge-tools/node_modules/.bin/hyperlane"
 REG="$PWD/hyperlane/registry"
 S=http://127.0.0.1:8545
-ROUTE="$REG/deployments/warp_routes/tUSD"
-mkdir -p .local "$ROUTE"
+ROUTES="$REG/deployments/warp_routes"
+mkdir -p .local "$ROUTES"
 
 if [ "$("$CAST" nonce $ME --rpc-url $S)" != 0 ]; then
   echo "The local chains are already in use. Run: scripts/local-chains.sh stop, then start." >&2; exit 1
 fi
-rm -f "$REG"/chains/local*/addresses.yaml "$ROUTE"/local-*.yaml
+rm -f "$REG"/chains/local*/addresses.yaml "$ROUTES"/*/local-*.yaml
 
 (cd contracts && "$FORGE" build --silent) & pids=($!)
 # Mine every transaction at once during setup, then go back to one block per second.
@@ -40,5 +40,7 @@ echo "tUSD: $TOKEN"
 
 node attester/test/deploy-local.ts "$TOKEN"
 
-"$HYP" warp deploy -w tUSD/local -r "$REG" -y > .local/warp.log 2>&1 || { tail -20 .local/warp.log; exit 1; }
-echo "tUSD route deployed"
+for a in tUSD ETH QMS; do # one after the other: they share the deployer's nonce
+  "$HYP" warp deploy -w "$a/local" -r "$REG" -y > ".local/warp-$a.log" 2>&1 || { tail -20 ".local/warp-$a.log"; exit 1; }
+  echo "$a route deployed"
+done

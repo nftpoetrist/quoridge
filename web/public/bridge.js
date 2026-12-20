@@ -1,46 +1,73 @@
-// Bridge form. It previews a transfer; sending one is not implemented yet.
+// Bridge form. It previews a transfer; connecting a wallet and sending are not implemented yet.
 // Networks never change sides. Only the direction does.
-const DAILY_LIMIT = 10_000n; // whole tokens, same as DAILY_LIMIT in attester/src/testnet.ts
-
-// What each side shows: [role, what happens to its token]
-const directions = {
-  out: { sepolia: ["From", "Locked"], qms: ["To", "Minted"] },
-  back: { sepolia: ["To", "Unlocked"], qms: ["From", "Burned"] },
-};
+// Sepolia's own coin is the only open asset. It is written the way MetaMask writes it, so that
+// nobody takes it for real ETH. QMS is in the asset list but disabled.
+const DAILY_LIMIT = 5n; // whole tokens, same as for ETH in attester/src/assets.ts
+const tokens = { sepolia: "SepoliaETH", qms: "qETH" };
 
 const $ = (id) => document.getElementById(id);
 const form = $("bridge");
-const inputs = [$("amount-sepolia"), $("amount-qms")];
-
-function showDirection() {
-  for (const [side, [role, outcome]] of Object.entries(directions[form.dataset.direction])) {
-    $(`role-${side}`).textContent = role;
-    $(`outcome-${side}`).textContent = outcome;
-  }
-}
-
+const input = $("amount");
+const note = $("note");
 let amount = "";
-// The rate is 1:1, so both sides always hold the same amount and either can be edited.
-function setAmount(typed) {
-  const value = typed.trim().replace(",", ".");
-  // Tokens have 18 decimals. Anything that is not a number is rejected as typed.
-  if (/^\d*\.?\d{0,18}$/.test(value)) amount = value;
+
+function render() {
+  const [from, to] = form.dataset.direction === "out" ? ["sepolia", "qms"] : ["qms", "sepolia"];
+  $(`role-${from}`).textContent = "From";
+  $(`role-${to}`).textContent = "To";
+  $("unit").textContent = tokens[from];
+
   const [whole, fraction = ""] = amount.split(".");
   const units = BigInt(whole || 0);
-  const over = units > DAILY_LIMIT || (units === DAILY_LIMIT && /[1-9]/.test(fraction));
-  $("limit").classList.toggle("over", over);
-  for (const input of inputs) {
-    if (input.value !== amount) input.value = amount;
-    input.setAttribute("aria-invalid", over);
-  }
+  const decimals = fraction.replace(/0+$/, "");
+  const over = units > DAILY_LIMIT || (units === DAILY_LIMIT && decimals !== "");
+  const empty = units === 0n && decimals === "";
+  // The limit is mentioned only when it matters.
+  if (over) note.textContent = `The daily limit is ${DAILY_LIMIT} ${tokens[from]}`;
+  else if (empty) note.textContent = `1 ${tokens[from]} = 1 ${tokens[to]}`;
+  else note.textContent = `You receive ${units}${decimals && `.${decimals}`} ${tokens[to]}`;
+  note.classList.toggle("error", over);
+  input.setAttribute("aria-invalid", over);
 }
 
-for (const input of inputs) input.addEventListener("input", () => setAmount(input.value));
+function readAmount() {
+  const value = input.value.trim().replace(",", ".");
+  // Tokens have 18 decimals. Anything that is not a number is rejected as typed.
+  if (/^\d*\.?\d{0,18}$/.test(value)) amount = value;
+  if (input.value !== amount) input.value = amount;
+  render();
+}
+
+input.addEventListener("input", readAmount);
 $("reverse").addEventListener("click", () => {
   form.dataset.direction = form.dataset.direction === "out" ? "back" : "out";
-  showDirection();
+  render();
 });
+
+// The asset list. qETH is the only choice for now, so choosing it just closes the list.
+const pick = $("pick");
+const assets = $("assets");
+function openAssets(open) {
+  assets.hidden = !open;
+  pick.setAttribute("aria-expanded", open);
+}
+pick.addEventListener("click", () => openAssets(assets.hidden));
+assets.querySelector("[aria-current]").addEventListener("click", () => {
+  openAssets(false);
+  pick.focus();
+});
+// Clicking elsewhere or tabbing away closes it.
+for (const type of ["pointerdown", "focusin"]) {
+  document.addEventListener(type, (event) => {
+    if (!assets.contains(event.target) && !pick.contains(event.target)) openAssets(false);
+  });
+}
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || assets.hidden) return;
+  openAssets(false);
+  pick.focus();
+});
+
 form.addEventListener("submit", (event) => event.preventDefault());
 
-showDirection();
-setAmount(inputs[0].value); // browsers may restore a typed amount after a reload
+readAmount(); // browsers may restore a typed amount after a reload

@@ -1,12 +1,14 @@
 // Creates fresh signer keys, deploys the PQ security module to both local chains and
-// writes the token route config. Called by scripts/local-deploy.sh.
-import { rmSync, writeFileSync } from 'node:fs';
+// writes the token route configs. Called by scripts/local-deploy.sh.
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
+import { dirname } from 'node:path';
 import { bytesToHex, hexToBytes, type Address } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { assetIds, routeConfig, type RouteSide } from '../src/assets.ts';
 import { deployPqIsm } from '../src/deploy-pq.ts';
 import { createSecretFile, pqKeyFromSeed, readSecretFile } from '../src/keys.ts';
-import { chains, coreAddress, deploymentFile, dev, GATEWAY_PORT, keyFile, pairs, root, SIGNERS, THRESHOLD, type LocalDeployment } from './local.ts';
+import { chains, coreAddress, deploymentFile, dev, GATEWAY_PORT, keyFile, LIMIT, pairs, root, SIGNERS, THRESHOLD, warpFile, type ChainName, type LocalDeployment } from './local.ts';
 
 const token = process.argv[2] as Address;
 const indexes = [...Array(SIGNERS).keys()];
@@ -38,35 +40,16 @@ const entries = await Promise.all(
     return [origin, { ...route, ism }] as const;
   }),
 );
-writeFileSync(deploymentFile, JSON.stringify({ routes: Object.fromEntries(entries) } as LocalDeployment, null, 2));
+const routes = Object.fromEntries(entries) as LocalDeployment['routes'];
+writeFileSync(deploymentFile, JSON.stringify({ token, routes } as LocalDeployment, null, 2));
 
-// All four checks must pass. 60.48 tokens per day keeps the limit easy to reach in tests.
-const security = (origin: keyof typeof chains) => `
-  interchainSecurityModule:
-    type: staticAggregationIsm
-    threshold: 4
-    modules:
-      - type: messageIdMultisigIsm
-        threshold: ${THRESHOLD}
-        validators: [${indexes.map((i) => `'${privateKeyToAccount(readSecretFile(keyFile('ecdsa', origin, i))).address}'`).join(', ')}]
-      - '${Object.fromEntries(entries)[origin]!.ism}'
-      - type: rateLimitedIsm
-        maxCapacity: '60480000000000000000'
-        owner: '${dev.address}'
-      - type: pausableIsm
-        owner: '${dev.address}'
-        paused: false`;
-writeFileSync(
-  `${root}hyperlane/registry/deployments/warp_routes/tUSD/local-deploy.yaml`,
-  `localsepolia:
-  type: collateral
-  token: '${token}'
-  owner: '${dev.address}'${security('localqms')}
-localqms:
-  type: synthetic
-  name: Quoridge Test USD
-  symbol: qtUSD
-  decimals: 18
-  owner: '${dev.address}'${security('localsepolia')}
-`,
-);
+const side = (chain: ChainName, origin: ChainName): RouteSide => ({
+  chain, pqIsm: routes[origin].ism, merkleTreeHook: coreAddress(chain, 'merkleTreeHook'),
+  validators: indexes.map((i) => privateKeyToAccount(readSecretFile(keyFile('ecdsa', origin, i))).address),
+});
+for (const id of assetIds) {
+  mkdirSync(dirname(warpFile(id, 'deploy')), { recursive: true });
+  writeFileSync(warpFile(id, 'deploy'), routeConfig(id, [side('localsepolia', 'localqms'), side('localqms', 'localsepolia')], {
+    owner: dev.address, threshold: THRESHOLD, limit: LIMIT, token: id === 'tUSD' ? token : undefined,
+  }));
+}

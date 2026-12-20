@@ -7,6 +7,14 @@ import { encodeAttestation, type Route } from './attestation.ts';
 import { pqKeyFromSeed } from './keys.ts';
 import { dispatchAbi, parseMessage } from './message.ts';
 
+/** One direction of one asset: a token router and its counterpart on the other chain. */
+export interface SignerPath {
+  originRouter: Address;
+  destinationRouter: Address;
+  /** The routers were deployed no earlier than this block of the origin chain. */
+  startBlock: bigint;
+}
+
 export interface SignerConfig {
   route: Route;
   /** Independent RPCs. More than half must give the same answer before anything is signed. */
@@ -14,10 +22,8 @@ export interface SignerConfig {
   /** Sign when the RPCs call a block finalized, or when this many blocks are on top of it. */
   finality: 'finalized' | number;
   seed: Hex;
-  /** Only messages between these two token routers are signed. */
-  originRouter: Address;
-  destinationRouter: Address;
-  startBlock: bigint;
+  /** Only messages from a router to its own counterpart are signed. */
+  paths: SignerPath[];
   dataDir: string;
   port: number;
   pollMs: number;
@@ -27,6 +33,8 @@ export interface SignerConfig {
 
 interface State {
   nextBlock: string;
+  /** The paths that were watched up to nextBlock. Missing in files from before there were several. */
+  paths?: string[];
   signatures: Record<Hex, Hex>;
 }
 
@@ -47,6 +55,13 @@ export async function startSigner(config: SignerConfig): Promise<RunningSigner> 
     transport: http(url, { retryCount: 0, timeout: 5_000 }),
   }));
   const quorum = Math.floor(clients.length / 2) + 1;
+  if (!config.paths.length) throw new Error('No token routers to watch');
+  const firstBlock = config.paths.reduce((min, p) => (p.startBlock < min ? p.startBlock : min), config.paths[0]!.startBlock);
+  const pathKey = (sender: Hex, recipient: Hex) => `${pad(sender)}:${pad(recipient)}`.toLowerCase();
+  const allowed = new Set(config.paths.map((p) => pathKey(p.originRouter, p.destinationRouter)));
+  const senders = config.paths.map((p) => p.originRouter);
+  const recipients = config.paths.map((p) => pad(p.destinationRouter));
+  const includes = (list: Hex[], value: Hex) => list.some((item) => pad(item).toLowerCase() === value);
 
   /** Asks every RPC and returns the answers of those that replied; fails below the quorum. */
   async function askAll<T>(ask: (client: PublicClient) => Promise<T>): Promise<T[]> {
@@ -65,7 +80,7 @@ export async function startSigner(config: SignerConfig): Promise<RunningSigner> 
 
   mkdirSync(config.dataDir, { recursive: true });
   const statePath = join(config.dataDir, 'state.json');
-  const state = loadState(statePath, config.startBlock);
+  const state = loadState(statePath, config.paths.map((p) => ({ key: pathKey(p.originRouter, p.destinationRouter), startBlock: p.startBlock })), firstBlock);
   let lastError: string | undefined;
 
   async function scan(): Promise<void> {
@@ -76,7 +91,7 @@ export async function startSigner(config: SignerConfig): Promise<RunningSigner> 
     // The highest block that a quorum has reached, so one RPC alone cannot push it forward.
     const finalized = heights.sort((a, b) => (a < b ? 1 : a > b ? -1 : 0))[quorum - 1]!;
     let from = BigInt(state.nextBlock);
-    if (from === config.startBlock && finalized < from) return; // the start block is not final yet
+    if (from === firstBlock && finalized < from) return; // the start block is not final yet
     if (finalized + 1n < from && from - finalized <= 100n) return; // the RPCs are briefly behind
     if (finalized + 1n < from) {
       throw new Error(`Finalized block went back to ${finalized}. The chain was reset or the RPC is faulty; not signing.`);
@@ -89,7 +104,7 @@ export async function startSigner(config: SignerConfig): Promise<RunningSigner> 
           c.getLogs({
             address: route.originMailbox,
             event: dispatchAbi[0],
-            args: { sender: config.originRouter, destination: route.destinationDomain, recipient: pad(config.destinationRouter) },
+            args: { sender: senders, destination: route.destinationDomain, recipient: recipients },
             fromBlock: from,
             toBlock: to,
             strict: true,
@@ -108,9 +123,15 @@ export async function startSigner(config: SignerConfig): Promise<RunningSigner> 
           log.address.toLowerCase() === route.originMailbox.toLowerCase() &&
           message.origin === route.originDomain &&
           message.destination === route.destinationDomain &&
-          message.sender === pad(config.originRouter).toLowerCase() &&
-          message.recipient === pad(config.destinationRouter).toLowerCase();
+          includes(senders, message.sender) &&
+          includes(recipients, message.recipient);
         if (!expected) throw new Error(`RPC returned an unexpected message ${message.id}; not signing.`);
+        // The filter also matches a router of one asset writing to a router of another asset.
+        // That is never a transfer, and it must not stop the signer either.
+        if (!allowed.has(pathKey(message.sender, message.recipient))) {
+          console.error(`[signer :${config.port}] ${message.id} goes to the router of another asset; not signing it.`);
+          continue;
+        }
         state.signatures[message.id] ??= bytesToHex(ml_dsa44.sign(encodeAttestation(route, message.id), secretKey));
       }
       from = to + 1n;
@@ -163,13 +184,23 @@ export async function startSigner(config: SignerConfig): Promise<RunningSigner> 
   };
 }
 
-function loadState(path: string, startBlock: bigint): State {
+/**
+ * A path that was not watched before is read from its own first block, even if the signer is
+ * already past it. Otherwise transfers sent before the signer knew the path would wait forever.
+ */
+function loadState(path: string, paths: { key: string; startBlock: bigint }[], firstBlock: bigint): State {
+  let state: State;
   try {
-    return JSON.parse(readFileSync(path, 'utf8')) as State;
+    state = JSON.parse(readFileSync(path, 'utf8')) as State;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    return { nextBlock: startBlock.toString(), signatures: {} };
+    state = { nextBlock: firstBlock.toString(), signatures: {} };
   }
+  for (const { key, startBlock } of paths) {
+    if (!state.paths?.includes(key) && startBlock < BigInt(state.nextBlock)) state.nextBlock = startBlock.toString();
+  }
+  state.paths = paths.map((p) => p.key);
+  return state;
 }
 
 /** Replaces the file in one step, so a crash cannot leave a half-written state. */

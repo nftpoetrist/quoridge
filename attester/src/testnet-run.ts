@@ -100,7 +100,7 @@ const signers = await Promise.all(pairs.flatMap(([origin, destination], p) => in
   const port = 8600 + p * 10 + i;
   const signer = await patiently(`pq-${origin}-${i}`, () => startSigner({
     route: d.routes[origin], rpcUrls: chains[origin].rpcUrls, finality: chains[origin].finality, seed: readSecretFile(keyFile('pq', origin, i)),
-    originRouter: d.routers[origin], destinationRouter: d.routers[destination], startBlock: BigInt(d.startBlock[origin]),
+    paths: d.bridges.map((b) => ({ originRouter: b.routers[origin], destinationRouter: b.routers[destination], startBlock: BigInt(b.startBlock[origin]) })),
     dataDir: `${run}/pq-${origin}-${i}`, port, pollMs: 6_000, maxLogRange: 99n,
   }));
   stops.push(() => signer.stop());
@@ -123,10 +123,10 @@ for (const [origin] of pairs) for (const i of indexes) {
 agent('relayer', 'relayer', 'relayer', {
   HYP_RELAYCHAINS: names.join(','), HYP_DB: `${run}/db-relayer`, HYP_DEFAULTSIGNER_KEY: readSecretFile(relayerKeyFile),
   HYP_ALLOWLOCALCHECKPOINTSYNCERS: 'true', HYP_IGPINDEXINGENABLED: 'false', HYP_GASPAYMENTENFORCEMENT: '[{"type":"none"}]',
-  HYP_WHITELIST: relayerWhitelist(pairs.map(([o, t]) => ({ origin: chains[o].domain, sender: d.routers[o], destination: chains[t].domain, recipient: d.routers[t] }))),
+  HYP_WHITELIST: relayerWhitelist(d.bridges.flatMap((b) => pairs.map(([o, t]) => ({ origin: chains[o].domain, sender: b.routers[o], destination: chains[t].domain, recipient: b.routers[t] })))),
   HYP_METRICSPORT: String(metrics++),
 });
-log(`started: ${signers.length} PQ signers, gateway, ${children.size} agents`);
+log(`started: ${signers.length} PQ signers, gateway, ${children.size} agents for ${d.bridges.map((b) => b.id).join(', ')}`);
 
 // Keep always-on logs from filling the disk.
 setInterval(() => {

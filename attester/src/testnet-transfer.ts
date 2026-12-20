@@ -1,13 +1,16 @@
-// Moves a small amount of tUSD from Sepolia to QMS Testnet and part of it back, with the
-// throwaway test wallet. Usage: node testnet-transfer.ts [there] [back]
+// Moves a small amount of an asset to the other chain and part of it back, with the throwaway
+// test wallet. Usage: node testnet-transfer.ts [asset] [there] [back]
 import assert from 'node:assert/strict';
-import { createWalletClient, http, pad, parseAbi, parseEther, parseEventLogs, type Address } from 'viem';
+import { createWalletClient, formatEther, http, pad, parseAbi, parseEther, parseEventLogs, type Address } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { asset, parseAssetId, type AssetId } from './assets.ts';
 import { readSecretFile } from './keys.ts';
 import { dispatchAbi, parseMessage } from './message.ts';
-import { chains, coreAddress, publicClient, readDeployment, testerKeyFile, type ChainName } from './testnet.ts';
+import { chains, coreAddress, names, publicClient, readDeployment, testerKeyFile, type ChainName } from './testnet.ts';
 
-const [there = '5', back = '2'] = process.argv.slice(2);
+const AMOUNTS: Record<AssetId, [string, string]> = { tUSD: ['5', '2'], ETH: ['0.001', '0.0004'], QMS: ['0.01', '0.004'] };
+const id = parseAssetId(process.argv[2] ?? 'tUSD');
+const [there, back] = [process.argv[3] ?? AMOUNTS[id][0], process.argv[4] ?? AMOUNTS[id][1]];
 const DELIVERY_MINUTES = Number(process.env.QUORIDGE_DELIVERY_MINUTES ?? 60);
 const abi = parseAbi([
   'function claim()', 'function approve(address,uint256) returns (bool)', 'function balanceOf(address) view returns (uint256)',
@@ -15,14 +18,18 @@ const abi = parseAbi([
   'function delivered(bytes32) view returns (bool)',
 ]);
 const d = readDeployment();
+const routers = d.bridges.find((b) => b.id === id)?.routers;
+if (!routers) throw new Error(`${id} is not deployed yet`);
+const { native } = asset(id);
+const home = names[asset(id).home], remote = names[1 - asset(id).home]!;
 const account = privateKeyToAccount(readSecretFile(testerKeyFile));
 const client = { sepolia: publicClient('sepolia'), qmstestnet: publicClient('qmstestnet') };
 
 const read = (chain: ChainName, address: Address, functionName: string, args: unknown[] = []): Promise<any> =>
   client[chain].readContract({ address, abi, functionName, args } as any);
-async function write(chain: ChainName, address: Address, functionName: string, args: unknown[] = []) {
+async function write(chain: ChainName, address: Address, functionName: string, args: unknown[] = [], value = 0n) {
   const wallet = createWalletClient({ account, transport: http(chains[chain].rpcUrls[0]) });
-  const hash = await wallet.writeContract({ chain: null, address, abi, functionName, args } as any);
+  const hash = await wallet.writeContract({ chain: null, address, abi, functionName, args, value } as any);
   const receipt = await client[chain].waitForTransactionReceipt({ hash });
   assert.equal(receipt.status, 'success', `${functionName} ${hash}`);
   return receipt;
@@ -36,7 +43,7 @@ async function until(label: string, minutes: number, done: () => Promise<boolean
   }
 }
 async function transfer(origin: ChainName, destination: ChainName, amount: bigint) {
-  const receipt = await write(origin, d.routers[origin], 'transferRemote', [chains[destination].domain, pad(account.address), amount]);
+  const receipt = await write(origin, routers![origin], 'transferRemote', [chains[destination].domain, pad(account.address), amount], native && origin === home ? amount : 0n);
   const begin = Date.now();
   const [log] = parseEventLogs({ abi: dispatchAbi, logs: receipt.logs });
   const { id } = parseMessage(log!.args.message);
@@ -44,19 +51,31 @@ async function transfer(origin: ChainName, destination: ChainName, amount: bigin
   await until(`delivery of ${id}`, DELIVERY_MINUTES, () => read(destination, coreAddress(destination, 'mailbox'), 'delivered', [id]));
   console.log(`  delivered after ${Math.round((Date.now() - begin) / 1000)} s`);
 }
-const locked = () => read('sepolia', d.token, 'balanceOf', [d.routers.sepolia]) as Promise<bigint>;
-const minted = () => read('qmstestnet', d.routers.qmstestnet, 'totalSupply') as Promise<bigint>;
+const coins = (chain: ChainName) => client[chain].getBalance({ address: account.address });
+const locked = (): Promise<bigint> => (native
+  ? client[home].getBalance({ address: routers[home] })
+  : read(home, d.token, 'balanceOf', [routers[home]]));
+const minted = (): Promise<bigint> => read(remote, routers[remote], 'totalSupply');
 
 const out = parseEther(there);
-const home = parseEther(back);
-if (await read('sepolia', d.token, 'balanceOf', [account.address]) < out) {
-  await write('sepolia', d.token, 'claim');
-  await until('claimed tokens', 2, async () => await read('sepolia', d.token, 'balanceOf', [account.address]) >= out);
+const returned = parseEther(back);
+if (native) {
+  if (await coins(home) <= out) throw new Error(`The test wallet ${account.address} has too little ${chains[home].symbol}`);
+} else {
+  if (await read(home, d.token, 'balanceOf', [account.address]) < out) {
+    await write(home, d.token, 'claim');
+    await until('claimed tokens', 2, async () => await read(home, d.token, 'balanceOf', [account.address]) >= out);
+  }
+  await write(home, d.token, 'approve', [routers[home], out]);
 }
-await write('sepolia', d.token, 'approve', [d.routers.sepolia, out]);
-const before = await read('qmstestnet', d.routers.qmstestnet, 'balanceOf', [account.address]) as bigint;
-await transfer('sepolia', 'qmstestnet', out);
-await until('minted tokens', 2, async () => await read('qmstestnet', d.routers.qmstestnet, 'balanceOf', [account.address]) === before + out);
-if (home > 0n) await transfer('qmstestnet', 'sepolia', home);
-await until('minted equals locked', 2, async () => (await locked()) === (await minted()));
-console.log(`PASS  round trip complete; minted equals locked: ${await minted()}`);
+const before = await read(remote, routers[remote], 'balanceOf', [account.address]) as bigint;
+await transfer(home, remote, out);
+await until('minted tokens', 2, async () => await read(remote, routers[remote], 'balanceOf', [account.address]) === before + out);
+if (returned > 0n) {
+  const held = native ? await coins(home) : 0n;
+  await transfer(remote, home, returned);
+  if (native) await until('released coins', 2, async () => await coins(home) === held + returned);
+}
+// Coins that someone sends straight to the vault stay there, so it may hold more.
+await until('every minted token is backed', 2, async () => (await minted()) <= (await locked()));
+console.log(`PASS  ${id} round trip complete: ${formatEther(await minted())} minted, ${formatEther(await locked())} locked`);

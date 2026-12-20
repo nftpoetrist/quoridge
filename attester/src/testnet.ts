@@ -4,6 +4,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createPublicClient, http, type Address, type PublicClient } from 'viem';
+import { assetIds, type AssetId } from './assets.ts';
 import type { Route } from './attestation.ts';
 
 export const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -38,9 +39,7 @@ export const chains = {
 export const SIGNERS = 3;
 export const THRESHOLD = 2;
 export const GATEWAY_PORT = 8650;
-/** Per direction. The contract refills it evenly over 24 hours. */
-export const DAILY_LIMIT = 10_000n * 10n ** 18n;
-export const WARP_ID = 'tUSD/sepolia-qmstestnet';
+export const warpId = (id: AssetId) => `${id}/sepolia-qmstestnet`;
 
 export const indexes = [...Array(SIGNERS).keys()];
 export const keyFile = (kind: 'pq' | 'ecdsa', origin: ChainName, index: number) => `${dir}/keys/${kind}-${origin}-${index}`;
@@ -49,6 +48,12 @@ export const relayerKeyFile = `${dir}/keys/relayer`;
 export const testerKeyFile = `${dir}/keys/tester`;
 
 export type PqRoute = Route & { ism: Address };
+/** The token route of one asset. */
+export interface Bridge {
+  /** The route was deployed no earlier than these blocks; signers read its messages from here. */
+  startBlock: Record<ChainName, number>;
+  routers?: Record<ChainName, Address>;
+}
 export interface State {
   deployer?: Address;
   /** Hyperlane core started no earlier than this block; services index from here. */
@@ -56,15 +61,18 @@ export interface State {
   core: Partial<Record<ChainName, true>>;
   token?: Address;
   routes: Partial<Record<ChainName, PqRoute>>; // keyed by origin
-  routers?: Record<ChainName, Address>;
+  bridges: Partial<Record<AssetId, Bridge>>;
 }
 
 export function readState(): State {
   try {
-    return JSON.parse(readFileSync(`${dir}/state.json`, 'utf8')) as State;
+    const { routers, ...state } = JSON.parse(readFileSync(`${dir}/state.json`, 'utf8')) as State & { routers?: Record<ChainName, Address> };
+    // Files from before there were several assets hold only the tUSD routers.
+    state.bridges ??= routers ? { tUSD: { routers, startBlock: state.startBlock as Record<ChainName, number> } } : {};
+    return state;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    return { startBlock: {}, core: {}, routes: {} };
+    return { startBlock: {}, core: {}, routes: {}, bridges: {} };
   }
 }
 export function saveState(state: State): void {
@@ -72,13 +80,20 @@ export function saveState(state: State): void {
   renameSync(`${dir}/state.json.tmp`, `${dir}/state.json`);
 }
 
-/** Like readState, but fails unless the whole deployment is recorded. */
+/** Like readState, but fails unless everything that at least one working route needs is recorded. */
 export function readDeployment() {
-  const { token, routers, routes, startBlock, deployer } = readState();
-  if (!token || !routers || !deployer || names.some((n) => !routes[n] || startBlock[n] === undefined)) {
+  const { token, routes, startBlock, deployer, bridges } = readState();
+  const deployed = assetIds.flatMap((id) => {
+    const bridge = bridges[id];
+    return bridge?.routers ? [{ id, routers: bridge.routers, startBlock: bridge.startBlock }] : [];
+  });
+  if (!token || !deployer || !deployed.length || names.some((n) => !routes[n] || startBlock[n] === undefined)) {
     throw new Error('The deployment is not complete');
   }
-  return { token, routers, deployer, routes: routes as Record<ChainName, PqRoute>, startBlock: startBlock as Record<ChainName, number> };
+  return {
+    token, deployer, bridges: deployed, missing: assetIds.filter((id) => !deployed.some((b) => b.id === id)),
+    routes: routes as Record<ChainName, PqRoute>, startBlock: startBlock as Record<ChainName, number>,
+  };
 }
 
 export function publicClient(name: ChainName): PublicClient {
