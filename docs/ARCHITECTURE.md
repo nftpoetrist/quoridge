@@ -1,6 +1,6 @@
 # Quoridge: architecture
 
-Status (20 December 2026): Stage 2 is done. The four checks work on two local chains with the official Hyperlane validator and relayer. The bridge is deployed on the real testnets and has completed two round trips; see `docs/STATUS.md`.
+Status (20 December 2026): Stage 2 is done. The four checks work on two local chains with the official Hyperlane validator and relayer. The bridge is deployed on the real testnets and has completed real round trips with tUSD, ETH and QMS; see `docs/STATUS.md`.
 
 ## Goal
 A test bridge between Sepolia and QMS Testnet with hybrid (classical + post-quantum) signatures that shows the proof of every transfer. Testnet only; it carries no real assets.
@@ -105,15 +105,15 @@ QMS block limit 36M, Osaka limit per transaction 16.7M. Simulation: `node attest
 ## Open questions and decision gates
 | Question | How to measure | If not |
 |---|---|---|
-| ✅ Does Hyperlane work on QMS? Yes, two real round trips | Stage 3 | |
-| Does the relayer keep working with the 100-block log limit? It did for two round trips | A long run | A dRPC key or our own node |
+| ✅ Does Hyperlane work on QMS? Yes, real round trips with all three assets | Stage 3 | |
+| Does the relayer keep working with the 100-block log limit? It did in every real transfer so far | A long run | A dRPC key or our own node |
 | Is the QMS finality proof available externally? | Node API or ask the team | The Passport shows only the `finalized` state |
 
 ## Stages
 0. ✅ Tools: Foundry (already installed), Hyperlane CLI, git repo. Docker would be needed only for the validator/relayer agents
 1. ✅ Two-way transfer on two local chains (`attester/test/e2e.ts`)
 2. ✅ Four checks, PQ ISM, attack tests, gas measurements
-3. ✅ Real two-way transfer between Sepolia and QMS Testnet (tUSD; ETH and QMS are not deployed yet)
+3. ✅ Real two-way transfer between Sepolia and QMS Testnet (tUSD, ETH and QMS)
 4. Site, Passport, security panel
 5. Failure scenarios, monitoring, move to a server
 6. Demo, open source, Builder Program application
