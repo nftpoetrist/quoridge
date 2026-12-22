@@ -6,18 +6,31 @@ import { early, pages } from './pages.ts';
 
 // The bridge code is the only source for RPCs and addresses (limits are read on chain), so the site cannot disagree
 // with it. QUORIDGE_DIR and QUORIDGE_RPC_* also work here, for a site on local forks.
-const routers = readState().bridges.ETH?.routers;
-// The ML-DSA-44 public keys, by origin chain. Public; the passport checks them against the chain.
-// A constant of their own, because Vite writes a constant out wherever it is used: only the passport has them.
+const state = readState();
+// The assets the bridge page offers: the two coins. tUSD has routes too, but is not on the page.
+const offered = ['ETH', 'QMS'] as const;
+const routers = Object.fromEntries(offered.flatMap((id) => {
+  const r = state.bridges[id]?.routers;
+  return r ? [[id, { sepolia: r.sepolia, qms: r.qmstestnet }]] : [];
+}));
+// What the transfer passport trusts, all public and on chain. A constant of its own, because Vite writes a
+// constant out wherever it is used: only the passport has it.
+// - keys: the ML-DSA-44 public keys, by origin chain; the passport checks them against the chain.
+// - routes: the PQ module that checks transfers from each chain, and the route its signatures are bound to.
+// - routers: the two routers of every asset. A message between anything else is not a transfer of the bridge.
 const pqKeysFile = `${dir}/pq-public-keys.json`;
 const pqKeys = existsSync(pqKeysFile) ? JSON.parse(readFileSync(pqKeysFile, 'utf8')) : null;
-const pqPublicKeys = pqKeys ? { sepolia: pqKeys.sepolia, qms: pqKeys.qmstestnet } : null;
+const passport = state.routes.sepolia && state.routes.qmstestnet ? {
+  keys: pqKeys ? { sepolia: pqKeys.sepolia, qms: pqKeys.qmstestnet } : null,
+  routes: { sepolia: state.routes.sepolia, qms: state.routes.qmstestnet },
+  routers: Object.values(state.bridges).flatMap((b) => (b?.routers ? [{ sepolia: b.routers.sepolia, qms: b.routers.qmstestnet }] : [])),
+} : null;
 const bridge = {
   rpcUrls: { sepolia: chains.sepolia.rpcUrls, qms: chains.qmstestnet.rpcUrls },
-  // Missing until the bridge has been deployed from this computer.
-  contracts: routers ? {
-    sepolia: { router: routers.sepolia, mailbox: coreAddress('sepolia', 'mailbox') },
-    qms: { router: routers.qmstestnet, mailbox: coreAddress('qmstestnet', 'mailbox') },
+  // Missing until the bridge has been deployed from this computer. An asset without routes is not offered.
+  contracts: Object.keys(routers).length ? {
+    mailbox: { sepolia: coreAddress('sepolia', 'mailbox'), qms: coreAddress('qmstestnet', 'mailbox') },
+    routers,
   } : null,
   /** Blocks the signers wait for on Sepolia. QMS has its own finality. */
   confirmations: chains.sepolia.finality,
@@ -49,6 +62,6 @@ export default defineConfig({
   resolve: { dedupe: ['viem'] }, // src/transfer.ts shares the message format with attester/
   plugins: [react(), pages, early, contentSecurityPolicy],
   build: { rolldownOptions: { input: ['index.html', 'docs.html', 'passport.html', '404.html'] } },
-  define: { __BRIDGE__: JSON.stringify(bridge), __PQ_KEYS__: JSON.stringify(pqPublicKeys), __EXAMPLE__: JSON.stringify(example) },
+  define: { __BRIDGE__: JSON.stringify(bridge), __PASSPORT__: JSON.stringify(passport), __EXAMPLE__: JSON.stringify(example) },
   server: { host: '127.0.0.1', port: 4174, strictPort: true },
 });

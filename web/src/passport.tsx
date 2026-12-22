@@ -3,9 +3,9 @@
 import './passport.css';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Hash } from 'viem';
-import { chainOf, confirmations, type Side } from './chains.ts';
+import { chainOf, other, type Side } from './chains.ts';
 import { Mark, type MarkState } from './mark.tsx';
-import { checkAccepted, checkEcdsa, checkMlDsa, checkOrigin, Explained, findDelivery, otherSide, type Delivery, type Result } from './passport.ts';
+import { checkAccepted, checkEcdsa, checkMlDsa, checkOrigin, Explained, findDelivery, type Delivery, type Result } from './passport.ts';
 import { short } from './units.ts';
 
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -33,7 +33,7 @@ function Lane({ from, go }: { from: Side; go: boolean }) {
 
 /** `children` are the buttons below the card's panel, which differ between the bridge and the passport page. */
 export function Passport({ from, hash, children }: { from: Side; hash: Hash; children?: ReactNode }) {
-  const to = otherSide(from);
+  const to = other(from);
   const [delivery, setDelivery] = useState<Delivery>();
   const [failure, setFailure] = useState<string>();
   const [attempt, setAttempt] = useState(0);
@@ -102,9 +102,6 @@ export function Passport({ from, hash, children }: { from: Side; hash: Hash; chi
     setCopied(result);
     setTimeout(() => setCopied(undefined), 1600);
   }
-  const finality = from === 'sepolia' && confirmations !== 'finalized'
-    ? `transfers from Sepolia wait for ${confirmations} blocks, not for finality`
-    : 'QMS finality is read from its RPC, not proven';
 
   return (
     <div className="card passport">
@@ -143,17 +140,19 @@ export function Passport({ from, hash, children }: { from: Side; hash: Hash; chi
         )}
         {incomplete && <button type="button" className="text-button pp-retry" onClick={() => setAttempt(attempt + 1)}>Try again</button>}
         {/* Its place is kept while the checks run, so that nothing below it moves when it appears. */}
+        {/* One line, so that the whole card fits on a laptop screen. Its place is kept while the checks run, so that nothing below it moves when it appears. */}
         {(verified || (!failure && !finished)) && (
           <div className={`pp-seal${verified ? '' : ' pp-seal-space'}`} aria-hidden={verified ? undefined : true}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8l7.2 2.9v5.6c0 4.5-3 8.3-7.2 9.9-4.2-1.6-7.2-5.4-7.2-9.9V5.7z" /><path className="pp-seal-tick" d="M8.6 12.2l2.3 2.3 4.6-4.9" /></svg>
-            <div><strong>Verified in your browser</strong><span>{date(checkedAt ?? new Date(), false)} · from the networks, without our servers</span></div>
+            <p><strong>Verified in your browser</strong> · {date(checkedAt ?? new Date(), false)} · without our servers</p>
           </div>
         )}
-        {!failure && <p className="pp-limits">Checked in this browser through public RPCs. The ML-DSA-44 keys come with this site and count only when they match the keys in the bridge contract. All signers are run by the Quoridge operator for now, and {finality}.</p>}
         {delivery && (
           <div className="pp-tools">
             <button type="button" className="text-button" onClick={copy}>{copied === 'copied' ? 'Link copied' : copied === 'refused' ? 'The browser did not allow copying' : 'Copy link'}</button>
             <button type="button" className="text-button" onClick={() => setRaw(!raw)} aria-expanded={raw}>{raw ? 'Hide the data' : 'Show the data'}</button>
+            {/* What the checks rely on (public RPCs, keys that come with the site, one operator, QMS finality as reported) is in the docs. */}
+            <a className="text-button" href="/docs.html#passport">Limits</a>
           </div>
         )}
         {raw && delivery && (

@@ -12,8 +12,8 @@ import { homedir } from 'node:os';
 import { chromium, type Page } from 'playwright-core';
 import { ml_dsa44 } from '@noble/post-quantum/ml-dsa.js';
 import {
-  bytesToHex, concatHex, createPublicClient, encodeAbiParameters, encodeFunctionData, encodePacked, erc20Abi, formatEther, hexToBytes, http, keccak256, numberToHex, pad,
-  parseAbi, parseEther, parseEventLogs, size, toHex, type Address, type Hash, type Hex,
+  bytesToHex, concatHex, createPublicClient, decodeAbiParameters, encodeAbiParameters, encodeDeployData, encodeFunctionData, encodePacked, erc20Abi, formatEther, getAddress, hexToBytes, http, keccak256, numberToHex, pad,
+  parseAbi, parseEther, parseEventLogs, size, slice, toHex, type Address, type Hash, type Hex,
 } from 'viem';
 import { generatePrivateKey, privateKeyToAccount, privateKeyToAddress } from 'viem/accounts';
 import { dispatchAbi, parseMessage } from '../../attester/src/message.ts';
@@ -26,6 +26,9 @@ const shots = process.argv[2];
 const PORT = 4191;
 const deployment = readDeployment();
 const routers = deployment.bridges.find((b) => b.id === 'ETH')!.routers;
+/** The QMS coin: its vault on QMS Testnet, qQMS on Sepolia. */
+const qmsRoute = deployment.bridges.find((b) => b.id === 'QMS')?.routers;
+assert.ok(qmsRoute, 'the QMS route is not in the deployment');
 const abi = parseAbi([
   'function interchainSecurityModule() view returns (address)', 'function modulesAndThreshold(bytes) view returns (address[], uint8)',
   'function paused() view returns (bool)', 'function owner() view returns (address)', 'function pause()', 'function unpause()',
@@ -33,6 +36,7 @@ const abi = parseAbi([
   'function moduleType() view returns (uint8)', 'function validatorsAndThreshold(bytes) view returns (address[], uint8)',
   'function attestation(uint32, bytes32) view returns (bytes)', 'function latestCheckpoint() view returns (bytes32, uint32)',
   'function quoteTransferRemote(uint32, bytes32, uint256) view returns ((address token, uint256 amount)[])',
+  'function dispatch(uint32, bytes32, bytes) payable returns (bytes32)', 'function preparedKeys() view returns (address[])',
 ]);
 const children: ChildProcess[] = [];
 const net = (name: 'sepolia' | 'qmstestnet', port: number, rules: string, id: number) => {
@@ -46,9 +50,9 @@ const net = (name: 'sepolia' | 'qmstestnet', port: number, rules: string, id: nu
 const sepolia = net('sepolia', 8561, 'amsterdam', 11155111);
 const qms = net('qmstestnet', 8562, 'osaka', 19480);
 type Net = typeof sepolia;
-/** The delivery fee the router asks right now. */
-async function deliveryFee(from: Net, to: Net, account: Address) {
-  const [quote] = await from.client.readContract({ address: from.router, abi, functionName: 'quoteTransferRemote', args: [Number(to.id), pad(account), 1n] });
+/** The delivery fee the router asks right now; the ETH route's unless another router is named. */
+async function deliveryFee(from: Net, to: Net, account: Address, router = from.router) {
+  const [quote] = await from.client.readContract({ address: router, abi, functionName: 'quoteTransferRemote', args: [Number(to.id), pad(account), 1n] });
   return quote!.amount;
 }
 /** What a transaction cost its sender: the balance just before its block and right after it. */
@@ -60,6 +64,7 @@ async function spent(n: Net, hash: Hash, account: Address) {
 const byId = (id: string) => (id === sepolia.id ? sepolia : qms);
 const coins = (n: Net, address: Address) => n.client.getBalance({ address });
 const qeth = (address: Address) => qms.client.readContract({ address: qms.router, abi: erc20Abi, functionName: 'balanceOf', args: [address] });
+const qqms = (address: Address) => sepolia.client.readContract({ address: qmsRoute.sepolia, abi: erc20Abi, functionName: 'balanceOf', args: [address] });
 async function person(sepoliaEth = '10', qmsCoins = '1') {
   const address = privateKeyToAddress(generatePrivateKey());
   await sepolia.rpc('anvil_setBalance', address, toHex(parseEther(sepoliaEth)));
@@ -72,8 +77,9 @@ async function deliver(origin: Net, destination: Net, hash: Hash) {
   const receipt = await origin.client.waitForTransactionReceipt({ hash });
   const [log] = parseEventLogs({ abi: dispatchAbi, logs: receipt.logs }).filter((l) => l.address.toLowerCase() === origin.mailbox.toLowerCase());
   const message = log!.args.message;
-  const { id, origin: originDomain, destination: destinationDomain } = parseMessage(message);
-  const ism = await destination.client.readContract({ address: destination.router, abi, functionName: 'interchainSecurityModule' });
+  const { id, origin: originDomain, destination: destinationDomain, recipient } = parseMessage(message);
+  // Each asset's router has its own security module: the one the message is for.
+  const ism = await destination.client.readContract({ address: getAddress(slice(recipient, 12)), abi, functionName: 'interchainSecurityModule' });
   const [modules] = await destination.client.readContract({ address: ism, abi, functionName: 'modulesAndThreshold', args: [message] });
   const parts: Hex[] = [];
   for (const module of modules) {
@@ -164,15 +170,32 @@ async function verified(page: Page) {
   for (const line of ['2 of 3 ECDSA signers, 2 needed', '2 of 3 ML-DSA-44 signers, 2 needed', 'It required all 4 of its checks and recorded the delivery']) assert.ok(shown.includes(line), `missing "${line}" in ${shown}`);
 }
 const press = (page: Page, text: string) => page.locator('.submit', { hasText: text }).click();
+/** The whole card, its buttons included, is above the strip on a 1280×720 laptop window and a 390×844 phone: nobody has to scroll. */
+async function fitsOnScreen(page: Page) {
+  for (const [width, height] of [[1280, 720], [390, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => scrollTo(0, 0));
+    const [bottom, strip] = await page.evaluate(() => [document.querySelector('main .card')!.getBoundingClientRect().bottom, document.querySelector('.strip')!.getBoundingClientRect().top]);
+    assert.ok(bottom! <= strip!, `at ${width}×${height} the card ends at ${bottom}, under the strip at ${strip}`);
+  }
+  await page.setViewportSize({ width: 1280, height: 860 });
+}
 const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: `${shots}/${name}.png` }); };
 const amount = (page: Page, value: string) => page.fill('#amount', value);
 const reverse = (page: Page) => page.getByRole('button', { name: 'Reverse direction' }).click();
+/** Chooses an asset as a person does: open the list at one end, pick it by its symbol on that network. */
+async function choose(page: Page, symbol: 'qETH' | 'QMS' | 'SepoliaETH' | 'qQMS') {
+  const side = symbol === 'qETH' || symbol === 'QMS' ? 'qms' : 'sepolia';
+  await page.locator(`.end.${side} .pick`).click();
+  await page.locator(`#assets-${side} button`).filter({ has: page.locator('strong', { hasText: new RegExp(`^${symbol}$`) }) }).click();
+  await page.locator(`.end.${side} .pick strong`, { hasText: new RegExp(`^${symbol}`) }).waitFor();
+}
 const mine = async (on: boolean) => { await sepolia.rpc('evm_setIntervalMining', on ? 1 : 0); };
 async function givenQeth(to: Address, value: string) { // out of nothing, only on the fork
   await qms.rpc('eth_sendTransaction', { from: holder, to: qms.router, data: encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [to, parseEther(value)] }) });
 }
 let holder: Address;
-let arrivedThere = "0x" as Hash, waitingThere = "0x" as Hash;
+let arrivedThere = "0x" as Hash, waitingThere = "0x" as Hash, qmsArrived = "0x" as Hash;
 const text = (value: string) => value.replace(/\s+/g, ' ').trim();
 
 const begin = Date.now();
@@ -277,7 +300,107 @@ try {
   });
   holder = a;
 
-  const [declined, maxed, poor, contract, delegated, broke, tenth] = await Promise.all([person(), person('0.05'), person('10', '0'), person(), person(), person(), person()]);
+  const q = await person('1', '20');
+  await test('QMS there and back: locked on QMS Testnet, minted as qQMS on Sepolia', q, async ({ page, sent }) => {
+    await see(page, 'Balance 1');
+    await choose(page, 'qQMS'); // at the Sepolia end; the other tests choose at the QMS Testnet end
+    assert.equal(text(await page.locator('.end.qms .pick .name').innerText()), 'QMS QMS Testnet');
+    assert.equal(await page.locator('.end.sepolia .pick use').getAttribute('href'), '#qqms');
+    await see(page, '1 qQMS = 1 QMS');
+    await see(page, 'Balance 0'); // qQMS on Sepolia
+    await reverse(page);
+    await see(page, 'Balance 20');
+    assert.equal(await page.locator('#unit').innerText(), 'QMS');
+    await amount(page, '2');
+    await see(page, 'You receive 2 qQMS');
+    await see(page, 'Delivery fee');
+    const facts = text(await page.locator('.facts').innerText());
+    assert.match(facts, /Network fee (about [\d.]+|<0\.00001) QMS Delivery fee (<0\.00001|[\d.]+) QMS/, `fees on screen: ${facts}`);
+    const fee = await deliveryFee(qms, sepolia, q, qmsRoute.qmstestnet);
+    const vault = await coins(qms, qmsRoute.qmstestnet);
+    await shot(page, 'qms-form');
+    await press(page, 'Bridge');
+    await see(page, 'Transfer on its way');
+    // The wallet was on Sepolia: Bridge asked it for QMS Testnet before sending.
+    const asked = await page.evaluate(() => (window as any).fake.state.calls.map((call: any) => call.method + (call.method === 'wallet_switchEthereumChain' ? call.params[0].chainId : '')));
+    assert.ok(asked.lastIndexOf(`wallet_switchEthereumChain${qms.id}`) < asked.lastIndexOf('eth_sendTransaction') && asked.includes(`wallet_switchEthereumChain${qms.id}`), `asked in this order: ${asked}`);
+    const tx = await qms.client.getTransaction({ hash: sent[0]! });
+    assert.equal(tx.to?.toLowerCase(), qmsRoute.qmstestnet.toLowerCase(), 'not sent to the QMS vault');
+    assert.equal(tx.value, parseEther('2') + fee + fee / 10n, 'the amount, the delivery fee and 10% of it');
+    const paid = await qms.client.waitForTransactionReceipt({ hash: sent[0]! });
+    assert.equal(paid.status, 'success');
+    assert.equal(await spent(qms, sent[0]!, q), parseEther('2') + fee + paid.gasUsed * paid.effectiveGasPrice, 'the extra 10% did not come back');
+    assert.equal(await coins(qms, qmsRoute.qmstestnet) - vault, parseEther('2'), 'not locked in the vault');
+    assert.ok(tx.input.includes(pad(q).slice(2).toLowerCase()), 'the recipient is not the sender');
+    assert.equal(text(await page.locator('.status .sum').innerText()), '2 QMS');
+    await see(page, 'Signing and delivering');
+    await deliver(qms, sepolia, sent[0]!);
+    await verified(page);
+    assert.ok(text(await page.locator('.passport').innerText()).includes('2 qQMS Arrived on Sepolia'), 'the amount received is not on the passport');
+    assert.equal(await qqms(q), parseEther('2'));
+    qmsArrived = sent[0]!;
+    await shot(page, 'qms-arrived');
+    await press(page, 'Show qQMS in my wallet');
+    await see(page, 'qQMS added to your wallet');
+    const added = await page.evaluate(() => (window as any).fake.state);
+    assert.equal(added.asset.options.address.toLowerCase(), qmsRoute.sepolia.toLowerCase());
+    assert.equal(added.asset.options.symbol, 'qQMS');
+    assert.equal(added.chain, sepolia.id, 'the token was added on another network');
+    await fitsOnScreen(page); // with two buttons under it
+
+    await press(page, 'New transfer');
+    await see(page, '1 QMS = 1 qQMS'); // the choice and the direction are kept
+    await reverse(page);
+    await see(page, 'Balance 2');
+    await page.getByRole('button', { name: 'Max' }).click();
+    assert.equal(await page.inputValue('#amount'), '2', 'a token of the bridge can be sent in full');
+    await amount(page, '0.5');
+    await see(page, 'Delivery fee');
+    const feeBack = await deliveryFee(sepolia, qms, q, qmsRoute.sepolia);
+    const [before, vaultBefore] = await Promise.all([coins(qms, q), coins(qms, qmsRoute.qmstestnet)]);
+    await press(page, 'Bridge');
+    await see(page, 'Transfer on its way');
+    const burn = await sepolia.client.getTransaction({ hash: sent[1]! });
+    assert.equal(burn.to?.toLowerCase(), qmsRoute.sepolia.toLowerCase(), 'not sent to qQMS');
+    assert.equal(burn.value, feeBack + feeBack / 10n, 'only the delivery fee travels as value');
+    const back = await sepolia.client.waitForTransactionReceipt({ hash: sent[1]! });
+    assert.equal(await spent(sepolia, sent[1]!, q), feeBack + back.gasUsed * back.effectiveGasPrice, 'paid in SepoliaETH: the delivery fee and the network fee');
+    assert.equal(await qqms(q), parseEther('1.5'), 'not burned');
+    await see(page, 'Signing and delivering');
+    await page.evaluate(() => document.getElementById('about')!.scrollIntoView());
+    await page.waitForFunction(() => document.querySelector('main .card')!.getBoundingClientRect().bottom < 0);
+    await deliver(sepolia, qms, sent[1]!);
+    const note = page.locator('.pp-toast');
+    await note.waitFor();
+    assert.equal(text(await note.innerText()), '0.5 QMS arrived on QMS Testnet Its transfer passport is ready View ×');
+    await note.getByRole('button', { name: 'View' }).click();
+    await verified(page);
+    assert.ok(text(await page.locator('.passport').innerText()).includes('0.5 QMS Arrived on QMS Testnet'));
+    assert.equal(await page.locator('.submit', { hasText: 'in my wallet' }).count(), 0, 'QMS is a coin, not a token to add');
+    await fitsOnScreen(page);
+    assert.equal(await page.locator('.pp-tools a', { hasText: 'Limits' }).getAttribute('href'), '/docs.html#passport');
+    assert.equal(await coins(qms, q) - before, parseEther('0.5'));
+    assert.equal(vaultBefore - await coins(qms, qmsRoute.qmstestnet), parseEther('0.5'), 'not paid out of the vault');
+  });
+
+  // The vault pays the coin out on arrival. If it holds less, the transfer would wait on QMS Testnet, so it is not sent.
+  if (qmsArrived !== '0x') await test('QMS that its vault cannot pay out is not sent', q, async ({ page, sent }) => {
+    const held = await coins(qms, qmsRoute.qmstestnet);
+    await qms.rpc('anvil_setBalance', qmsRoute.qmstestnet, toHex(parseEther('0.1')));
+    try {
+      await choose(page, 'QMS');
+      await see(page, 'Balance 1.5'); // qQMS
+      await amount(page, '1');
+      await see(page, 'Delivery fee');
+      await press(page, 'Bridge');
+      await see(page, 'QMS Testnet cannot pay this amount to your wallet right now');
+      assert.equal(sent.length, 0);
+    } finally { await qms.rpc('anvil_setBalance', qmsRoute.qmstestnet, toHex(held)); }
+  });
+
+  const [declined, maxed, poor, contract, delegated, broke, tenth, qmsMaxed, qmsLimit] = await Promise.all([
+    person(), person('0.05'), person('10', '0'), person(), person(), person(), person(), person('1', '0.05'), person('1', '600'),
+  ]);
   await givenQeth(poor, '0.1');
   await qms.rpc('anvil_setCode', contract, '0x6001');
   for (const n of [sepolia, qms]) await n.rpc('anvil_setCode', delegated, `0xef0100${'12'.repeat(20)}`);
@@ -338,6 +461,28 @@ try {
       await shot(page, 'limit');
       assert.ok(await page.locator('.submit').isDisabled());
     }),
+    test('Max on QMS leaves enough for the fees', qmsMaxed, async ({ page, sent }) => {
+      await choose(page, 'QMS');
+      await reverse(page);
+      await see(page, 'Balance 0.05');
+      await page.getByRole('button', { name: 'Max' }).click();
+      const value = parseEther(await page.inputValue('#amount'));
+      assert.ok(value > parseEther('0.04') && value < parseEther('0.05'), String(value));
+      await press(page, 'Bridge');
+      await see(page, 'Sent on QMS Testnet');
+      assert.equal((await qms.client.getTransactionReceipt({ hash: sent[0]! })).status, 'success');
+      await press(page, 'New transfer');
+      await amount(page, '0.049999');
+      await see(page, 'You do not have enough QMS');
+    }),
+    test('QMS has its own daily limit, read from the chain', qmsLimit, async ({ page }) => {
+      await choose(page, 'QMS');
+      await reverse(page);
+      await see(page, 'Balance 600');
+      await amount(page, '550');
+      await page.locator('#note', { hasText: /^(You can send up to 499\.99999 QMS per day|Only 49\d(\.\d+)? QMS can be sent right now\. The daily limit refills over 24 hours)$/ }).waitFor();
+      assert.ok(await page.locator('.submit').isDisabled());
+    }),
   ]);
 
   await test('the balance follows a transfer as soon as it is sent', await person(), async ({ page, sent }) => {
@@ -375,6 +520,11 @@ try {
     await open(`?from=sepolia&tx=${arrivedThere}`);
     await verified(page);
     assert.ok(text(await page.locator('.passport').innerText()).includes('1.5 qETH'));
+    if (qmsArrived !== '0x') {
+      await open(`?from=qms&tx=${qmsArrived}`);
+      await verified(page);
+      assert.ok(text(await page.locator('.passport').innerText()).includes('2 qQMS Arrived on Sepolia'));
+    }
     await open(`?from=sepolia&tx=0x${'0'.repeat(64)}`);
     await see(page, 'No transaction with this hash on Sepolia');
     await page.getByRole('button', { name: 'Try again' }).waitFor();
@@ -410,7 +560,12 @@ try {
   });
 
   await test('an arrival in the list opens straight as its passport, without the plain card first', a, async ({ page }) => {
-    await page.evaluate(([tx, account]) => localStorage.setItem('quoridge.transfers', JSON.stringify([{ id: tx, hash: tx, from: 'sepolia', amount: '1500000000000000000', account, sentAt: Date.now() - 60_000, result: 'arrived' }])), [arrivedThere, a]);
+    // Stored as the page did before there was a choice of asset: no asset, which means SepoliaETH. One with an asset the page
+    // does not know is left out.
+    await page.evaluate(([tx, account]) => localStorage.setItem('quoridge.transfers', JSON.stringify([
+      { id: tx, hash: tx, from: 'sepolia', amount: '1500000000000000000', account, sentAt: Date.now() - 60_000, result: 'arrived' },
+      { id: `0x${'2'.repeat(64)}`, hash: `0x${'2'.repeat(64)}`, asset: 'tUSD', from: 'sepolia', amount: '1', account, sentAt: Date.now() - 60_000 },
+    ])), [arrivedThere, a]);
     const loaded = page.waitForResponse(/\/assets\/passport-.*\.js$/, { timeout: 10_000 });
     await page.reload();
     await loaded; // while the page is idle, with no pointer or focus on the entry
@@ -418,18 +573,29 @@ try {
       new MutationObserver(() => { if (document.querySelector('.status h1')?.textContent === 'Transfer complete') document.body.dataset.plain = '1'; })
         .observe(document.body, { subtree: true, childList: true, characterData: true });
     });
+    assert.deepEqual((await page.locator('.transfers button').allInnerTexts()).map(text), ['1.5 SepoliaETH Arrived']);
     await page.locator('.transfers button', { hasText: 'Arrived' }).dispatchEvent('click');
     await verified(page);
     assert.equal(await page.evaluate(() => document.body.dataset.plain), undefined, 'the plain card showed before the passport');
   });
 
   // The passport's own checks, run here against the forks, with the delivery changed in ways an attacker or a broken RPC could.
-  if (!process.env.ONLY) try { // needs the transfer of the first test
+  if (!process.env.ONLY || arrivedThere !== '0x') try { // needs the transfer of the first test
     count++;
     const keys = JSON.parse(readFileSync(`${dir}/pq-public-keys.json`, 'utf8'));
     Object.assign(globalThis, {
-      __BRIDGE__: { rpcUrls: { sepolia: [sepolia.url], qms: [qms.url] }, contracts: { sepolia: { router: sepolia.router, mailbox: sepolia.mailbox }, qms: { router: qms.router, mailbox: qms.mailbox } }, confirmations: chains.sepolia.finality },
-      __PQ_KEYS__: { sepolia: keys.sepolia, qms: keys.qmstestnet },
+      __BRIDGE__: {
+        rpcUrls: { sepolia: [sepolia.url], qms: [qms.url] }, confirmations: chains.sepolia.finality,
+        contracts: {
+          mailbox: { sepolia: sepolia.mailbox, qms: qms.mailbox },
+          routers: { ETH: { sepolia: sepolia.router, qms: qms.router }, QMS: { sepolia: qmsRoute.sepolia, qms: qmsRoute.qmstestnet } },
+        },
+      },
+      __PASSPORT__: {
+        keys: { sepolia: keys.sepolia, qms: keys.qmstestnet },
+        routes: { sepolia: deployment.routes.sepolia, qms: deployment.routes.qmstestnet },
+        routers: deployment.bridges.map((b) => ({ sepolia: b.routers.sepolia, qms: b.routers.qmstestnet })),
+      },
     });
     const P = await import('../src/passport.ts');
     const d = await P.findDelivery('sepolia', arrivedThere);
@@ -437,18 +603,91 @@ try {
     const flip = (h: Hex, at: number) => { const b = Buffer.from(h.slice(2), 'hex'); b[at]! ^= 1; return bytesToHex(b); };
     const changed = (type: number, change: (m: Hex) => Hex) => ({ ...d, modules: d.modules.map((m) => (m.type === type ? { ...m, metadata: change(m.metadata) } : m)) });
     assert.deepEqual(await results(d), [true, true, true, true], 'the real delivery');
+    assert.deepEqual(d.symbols, ['SepoliaETH', 'qETH']);
+    if (qmsArrived !== '0x') {
+      const fromQms = await P.findDelivery('qms', qmsArrived);
+      assert.deepEqual(fromQms.symbols, ['QMS', 'qQMS']);
+      assert.equal(fromQms.amount, parseEther('2'));
+      assert.deepEqual(await results(fromQms), [true, true, true, true], 'the real delivery of QMS');
+    }
     assert.deepEqual(await results(changed(5, (m) => flip(m, 78))), [false, true, true, true], 'one ECDSA signature changed');
     assert.deepEqual(await results(changed(7, (m) => flip(m, size(m) - 200))), [true, false, true, true], 'one ML-DSA-44 signature changed');
     assert.deepEqual(await results({ ...d, id: flip(d.id, 5) }), [false, false, true, false], 'another message');
     assert.deepEqual(await results({ ...d, needed: 3 }), [true, true, true, false], 'a module that was not required');
     assert.equal((await P.checkOrigin({ ...d, origin: { ...d.origin, block: d.origin.block + 10_000n } })).detail, '0 blocks deep now; the signers wait for 8');
-    (globalThis as any).__PQ_KEYS__.sepolia = [keys.sepolia[1], keys.sepolia[0], keys.sepolia[2]];
+    // Data that cannot be right is a failed check, not one the network did not answer.
+    const failure = (message: string) => (e: unknown) => e instanceof P.Explained && e.message === message;
+    const [indexes, signatures] = decodeAbiParameters([{ type: 'uint256[]' }, { type: 'bytes[]' }], d.modules.find((m) => m.type === 7)!.metadata);
+    await assert.rejects(P.checkMlDsa(changed(7, () => encodeAbiParameters([{ type: 'uint256[]' }, { type: 'bytes[]' }], [[indexes[0]!, 9n], signatures]))),
+      failure('A post-quantum signature names a signer the module does not have'));
+    await assert.rejects(P.checkMlDsa(changed(7, () => '0x1234')), failure('The post-quantum signatures are not in the delivery'));
+    await assert.rejects(P.checkEcdsa(changed(5, () => '0x1234')), failure('The classical signatures are not in the delivery'));
+    await assert.rejects(P.checkMlDsa({ ...d, modules: d.modules.map((m) => (m.type === 7 ? { ...m, address: qms.router } : m)) }),
+      failure('The post-quantum module is not the one the bridge deployed'));
+    const passport = (globalThis as any).__PASSPORT__;
+    passport.keys.sepolia = [keys.sepolia[1], keys.sepolia[0], keys.sepolia[2]];
     assert.equal((await P.checkMlDsa(d)).ok, false, 'keys the contract does not hold');
+    passport.keys.sepolia = keys.sepolia;
     await assert.rejects(P.findDelivery('sepolia', `0x${'0'.repeat(64)}`), (e) => e instanceof P.Explained && e.message === 'No transaction with this hash on Sepolia');
     console.log('ok    the checks reject changed signatures, other keys and a message that was not delivered');
   } catch (error) {
     failed++;
     console.log(`FAIL  the checks reject changed signatures, other keys and a message that was not delivered\n      ${String(error).split('\n').slice(0, 8).join('\n      ')}`);
+  }
+
+  // A forged passport. A stranger sends a message through the bridge's Mailbox to a contract of their own. That contract
+  // names a security module that accepts everything and reports made-up checks: one validator, the stranger, and a
+  // post-quantum module that lists the real keys but returns the attestation of the transfer above. The stranger delivers
+  // it and replays that transfer's real ML-DSA-44 signatures. The bridge never signed this message.
+  if (!process.env.ONLY || arrivedThere !== '0x') try {
+    count++;
+    const P = await import('../src/passport.ts');
+    const real = await P.findDelivery('sepolia', arrivedThere);
+    const pq = real.modules.find((m) => m.type === 7)!;
+    const [indexes, signatures] = decodeAbiParameters([{ type: 'uint256[]' }, { type: 'bytes[]' }], pq.metadata);
+    const signed = await qms.client.readContract({ address: pq.address, abi, functionName: 'attestation', args: [Number(qms.id), real.id] });
+    const keys = await qms.client.readContract({ address: pq.address, abi, functionName: 'preparedKeys' });
+    const stranger = await person();
+    const validator = privateKeyToAccount(generatePrivateKey());
+    const create = async (n: Net, name: string, args: unknown[] = []) => {
+      const { abi: contractAbi, bytecode } = JSON.parse(readFileSync(new URL(`../../contracts/out/PassportForgery.sol/${name}.json`, import.meta.url), 'utf8'));
+      const hash = await n.rpc('eth_sendTransaction', { from: stranger, data: encodeDeployData({ abi: contractAbi, bytecode: bytecode.object, args }) }) as Hash;
+      return (await n.client.waitForTransactionReceipt({ hash })).contractAddress!;
+    };
+    const blank = await create(qms, 'FakeNullModule');
+    const modules = [await create(qms, 'FakeMultisig', [validator.address]), await create(qms, 'FakePqModule', [signed, keys]), blank, blank];
+    const recipient = await create(qms, 'FakeRecipient', [await create(qms, 'FakeAggregation', [modules])]);
+    const body = concatHex([pad(stranger), numberToHex(parseEther('1000'), { size: 32 })]);
+    const hash = await sepolia.rpc('eth_sendTransaction', {
+      from: stranger, to: sepolia.mailbox, data: encodeFunctionData({ abi, functionName: 'dispatch', args: [Number(qms.id), pad(recipient), body] }),
+    }) as Hash;
+    const message = parseEventLogs({ abi: dispatchAbi, logs: (await sepolia.client.waitForTransactionReceipt({ hash })).logs })[0]!.args.message;
+    const { id } = parseMessage(message);
+    // The made-up validator signs a checkpoint the way the passport computes it.
+    const hook = pad(sepolia.hook), root = keccak256('0x01'), index = 0;
+    const domainHash = keccak256(encodePacked(['uint32', 'bytes32', 'string'], [Number(sepolia.id), hook, 'HYPERLANE']));
+    const digest = keccak256(encodePacked(['bytes32', 'bytes32', 'uint32', 'bytes32'], [domainHash, root, index, id]));
+    const parts: Hex[] = [
+      concatHex([hook, root, numberToHex(index, { size: 4 }), await validator.signMessage({ message: { raw: digest } })]),
+      encodeAbiParameters([{ type: 'uint256[]' }, { type: 'bytes[]' }], [indexes, signatures]), '0x', '0x',
+    ];
+    let at = parts.length * 8;
+    const ranges = parts.map((part) => { const range = concatHex([numberToHex(at, { size: 4 }), numberToHex(at + size(part), { size: 4 })]); at += size(part); return range; });
+    const delivered = await qms.rpc('eth_sendTransaction', {
+      from: stranger, to: qms.mailbox, data: encodeFunctionData({ abi, functionName: 'process', args: [concatHex([...ranges, ...parts]), message] }), gas: toHex(3_000_000),
+    }) as Hash;
+    assert.equal((await qms.client.waitForTransactionReceipt({ hash: delivered })).status, 'success', 'test setup: the stranger could not deliver');
+    await sepolia.rpc('anvil_mine', toHex(10)); // deep enough on Sepolia
+    const verdict = await P.findDelivery('sepolia', hash).then(
+      (x) => Promise.all([P.checkEcdsa, P.checkMlDsa, P.checkOrigin, P.checkAccepted].map((check) => check(x).then((r) => r.ok, (e) => String(e)))),
+      (e) => e,
+    );
+    assert.ok(verdict instanceof P.Explained, `the passport checks of a message the bridge never signed: ${JSON.stringify(verdict)}`);
+    assert.equal(verdict.message, 'No transfer of the bridge was sent in this transaction on Sepolia');
+    console.log(`ok    a message the bridge never signed gets no passport: "${verdict.message}"`);
+  } catch (error) {
+    failed++;
+    console.log(`FAIL  a message the bridge never signed gets no passport\n      ${String(error).split('\n').slice(0, 8).join('\n      ')}`);
   }
 
   // Transactions wait while no blocks are made, as on a busy network.
@@ -493,6 +732,13 @@ try {
     await press(page, 'Bridge').catch(() => {}); // the form may have noticed already
     await see(page, 'The bridge is paused');
     assert.equal(sent.length, 0);
+    // Each asset has its own emergency stop: QMS still goes.
+    await choose(page, 'QMS');
+    await reverse(page);
+    await see(page, 'Balance 1');
+    await amount(page, '0.1');
+    await see(page, 'You receive 0.1 qQMS');
+    await page.locator('.submit:enabled', { hasText: 'Bridge' }).waitFor();
   });
 } finally {
   await browser.close();

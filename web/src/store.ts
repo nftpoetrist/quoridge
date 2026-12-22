@@ -1,13 +1,17 @@
 // The transfers made in this browser. Kept in local storage, so closing the page does not lose them.
 import { useSyncExternalStore } from 'react';
 import { isAddress, isHash } from 'viem';
+import { isAsset } from './assets.ts';
 import type { Transfer } from './transfer.ts';
 
 const KEY = 'quoridge.transfers';
 function load(): Transfer[] {
   try {
-    const list = JSON.parse(localStorage.getItem(KEY) ?? '[]') as Transfer[];
-    return list.filter((t) => isHash(t.id) && isHash(t.hash) && isAddress(t.account) && (t.from === 'sepolia' || t.from === 'qms') && /^\d+$/.test(t.amount) && Number.isFinite(t.sentAt));
+    const list = JSON.parse(localStorage.getItem(KEY) ?? '[]') as (Omit<Transfer, 'asset'> & { asset?: unknown })[];
+    return list
+      // Stored before there was a choice of asset: the page sent nothing but SepoliaETH and qETH then.
+      .map((t) => ({ ...t, asset: t.asset ?? 'ETH' }))
+      .filter((t): t is Transfer => isAsset(t.asset) && isHash(t.id) && isHash(t.hash) && isAddress(t.account) && (t.from === 'sepolia' || t.from === 'qms') && /^\d+$/.test(t.amount) && Number.isFinite(t.sentAt));
   } catch { return []; }
 }
 let transfers = load();

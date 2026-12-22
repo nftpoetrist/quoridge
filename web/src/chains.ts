@@ -3,16 +3,20 @@
 import { createPublicClient, defineChain, fallback, http, type Address, type PublicClient } from 'viem';
 import { sepolia as viemSepolia } from 'viem/chains';
 
+export type Side = 'sepolia' | 'qms';
+/** The assets the bridge page offers. Each one is a network's own coin, locked at home and minted on the other side. */
+export type AssetId = 'ETH' | 'QMS';
+
 /** Filled in by vite.config.ts from the bridge's own settings. */
 declare const __BRIDGE__: {
   rpcUrls: Record<Side, string[]>;
-  contracts: Record<Side, { router: Address; mailbox: Address }> | null;
+  /** Routers only for the assets that are deployed. */
+  contracts: { mailbox: Record<Side, Address>; routers: Partial<Record<AssetId, Record<Side, Address>>> } | null;
   confirmations: number | 'finalized';
 };
 // Vite writes the constant out wherever it appears, so it appears once.
 const bridge = __BRIDGE__;
-export type Side = 'sepolia' | 'qms';
-/** Null when the site was built without a deployment. The router on QMS is also the qETH token. */
+/** Null when the site was built without a deployment. A router on the side where its asset is minted is also that token. */
 export const { contracts, confirmations, rpcUrls } = bridge;
 
 export const sepolia = defineChain({
@@ -29,6 +33,7 @@ export const qms = defineChain({
   testnet: true,
 });
 export const chainOf = { sepolia, qms };
+export const other = (side: Side): Side => (side === 'sepolia' ? 'qms' : 'sepolia');
 
 /** Reads one network through all of our RPCs, the next one taking over when one fails. */
 export const readOnly = (side: Side) => createPublicClient({ chain: chainOf[side], transport: fallback(rpcUrls[side].map((url) => http(url))) });

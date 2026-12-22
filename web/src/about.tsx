@@ -27,7 +27,7 @@ const Signers = () => <svg viewBox="0 0 52 20" aria-hidden="true"><circle classN
 const CHECKS = [
   { icon: <Signers />, title: 'ECDSA', detail: '2 of 3 signers' },
   { icon: <Signers />, title: 'ML-DSA-44', detail: '2 of 3 signers' },
-  { icon: <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 15a8 8 0 1 1 14 0M10 11l3.5-4" /></svg>, title: 'Daily limit', detail: '5 SepoliaETH each way' },
+  { icon: <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 15a8 8 0 1 1 14 0M10 11l3.5-4" /></svg>, title: 'Daily limit', detail: '5 SepoliaETH or 500 QMS each way' },
   { icon: <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" /><path d="M8 7v6M12 7v6" /></svg>, title: 'Emergency stop', detail: 'Halts deliveries' },
 ];
 

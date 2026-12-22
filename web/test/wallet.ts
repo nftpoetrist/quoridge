@@ -152,6 +152,79 @@ await Promise.all([
     await page.fill('#amount', '.');
     await note(page, '1 SepoliaETH = 1 qETH');
   }),
+  test('QMS can be chosen, and the Sepolia end, the unit, the balance and the note follow', {}, async (page, is) => {
+    await connect(page);
+    await balance(page, 'Balance 1.23456');
+    const sepoliaEnd = () => page.locator('.end.sepolia .pick .name').innerText().then((t) => t.replace(/\s+/g, ' '));
+    is('the page does not open with SepoliaETH', (await sepoliaEnd()) === 'SepoliaETH Sepolia');
+    await page.locator('.end.qms .pick').click();
+    const options = page.locator('#assets-qms button');
+    is('wrong asset list', String(await options.allInnerTexts().then((all) => all.map((t) => t.replace(/\s+/g, ' ')))) === 'qETH Quoridge Sepolia ETH,QMS QMS Testnet');
+    is('QMS is not open', await options.nth(1).isEnabled());
+    await options.nth(1).click();
+    is('the list stayed open', await page.locator('#assets-qms').isHidden());
+    await note(page, '1 qQMS = 1 QMS');
+    is(`the Sepolia end shows ${await sepoliaEnd()}`, (await sepoliaEnd()) === 'qQMS Sepolia');
+    is('wrong icons', await page.locator('.end.sepolia .pick use').getAttribute('href') === '#qqms' && await page.locator('.end.qms .pick use').getAttribute('href') === '#qms');
+    is('wrong unit', (await page.locator('#unit').innerText()) === 'qQMS');
+    await balance(page, 'Balance 0.0006'); // the token's balanceOf
+    await page.locator('.end.qms .pick').click();
+    is('QMS is not marked as chosen', await options.nth(1).getAttribute('aria-current') === 'true' && await options.nth(0).getAttribute('aria-current') === null);
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Reverse direction' }).click();
+    await note(page, '1 QMS = 1 qQMS');
+    await balance(page, 'Balance 1.23456'); // the coin itself
+    await page.fill('#amount', '1.2');
+    await note(page, 'You receive 1.2 qQMS');
+    await page.locator('.submit:enabled', { hasText: 'Bridge' }).waitFor();
+    await page.fill('#amount', '1.24');
+    await note(page, 'You do not have enough QMS');
+    await page.fill('#amount', '5.000000000000000001');
+    await note(page, 'You can send up to 4.99999 QMS per day'); // the fake RPC has one limit for everything
+    await shot(page, 'qms');
+    await page.locator('.end.qms .pick').click();
+    await options.nth(0).click();
+    await note(page, 'You can send up to 4.99999 qETH per day');
+    is('the Sepolia end did not go back', (await sepoliaEnd()) === 'SepoliaETH Sepolia');
+  }),
+  test('the Sepolia end has the same list, and choosing there sets the QMS Testnet end too', {}, async (page, is) => {
+    await connect(page);
+    await balance(page, 'Balance 1.23456');
+    const end = (side: string) => page.locator(`.end.${side} .pick .name`).innerText().then((t) => t.replace(/\s+/g, ' '));
+    is(`wrong ends ${await end('sepolia')} | ${await end('qms')}`, (await end('sepolia')) === 'SepoliaETH Sepolia' && (await end('qms')) === 'qETH QMS Testnet');
+    await page.locator('.end.sepolia .pick').click();
+    const options = page.locator('#assets-sepolia button');
+    is('wrong asset list', String(await options.allInnerTexts().then((all) => all.map((t) => t.replace(/\s+/g, ' ')))) === 'SepoliaETH Sepolia,qQMS Quoridge QMS');
+    is('wrong icons in the list', String(await page.locator('#assets-sepolia use').evaluateAll((all) => all.map((u) => u.getAttribute('href')))) === '#eth,#qqms');
+    is('SepoliaETH is not marked as chosen', await options.nth(0).getAttribute('aria-current') === 'true');
+    // Opening one list closes the other.
+    await page.locator('.end.qms .pick').click();
+    is('both lists are open', await page.locator('#assets-sepolia').isHidden() && await page.locator('#assets-qms').isVisible());
+    await page.locator('.end.sepolia .pick').click();
+    await options.nth(1).click();
+    is('the list stayed open', await page.locator('#assets-sepolia').isHidden());
+    await note(page, '1 qQMS = 1 QMS');
+    is(`wrong ends ${await end('sepolia')} | ${await end('qms')}`, (await end('sepolia')) === 'qQMS Sepolia' && (await end('qms')) === 'QMS QMS Testnet');
+    is('wrong icons', await page.locator('.end.sepolia .pick use').getAttribute('href') === '#qqms' && await page.locator('.end.qms .pick use').getAttribute('href') === '#qms');
+    await page.locator('.end.qms .pick').click();
+    is('the QMS Testnet list does not show QMS as chosen', await page.locator('#assets-qms button').nth(1).getAttribute('aria-current') === 'true');
+    await page.keyboard.press('Escape');
+    is('Escape did not close the list', await page.locator('#assets-qms').isHidden());
+    await shot(page, 'sepolia-list');
+    await page.setViewportSize({ width: 375, height: 800 });
+    await page.locator('.end.sepolia .pick').click();
+    is('too wide at 375', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await shot(page, 'sepolia-list-375');
+  }),
+  test('the pointer stays an arrow over text, a hand over what can be clicked, and a text cursor only in the amount', {}, async (page, is) => {
+    const cursor = (selector: string) => page.locator(selector).first().evaluate((e) => getComputedStyle(e).cursor);
+    await page.locator('#note').waitFor();
+    for (const selector of ['#note', '.amount-head label', '#about p', '.strip-name']) is(`${selector}: ${await cursor(selector)}`, (await cursor(selector)) === 'default');
+    for (const selector of ['.end.sepolia .pick', '.connect', '.strip nav a']) is(`${selector}: ${await cursor(selector)}`, (await cursor(selector)) === 'pointer');
+    is('the amount has no text cursor', (await cursor('#amount')) === 'text');
+    await page.goto(`${url}docs.html`);
+    for (const selector of ['.prose p', '.prose h2', '.prose td', '.prose code']) is(`docs ${selector}: ${await cursor(selector)}`, (await cursor(selector)) === 'default');
+  }),
   test('declining to connect leaves the site disconnected', {}, async (page, is) => {
     await page.evaluate(() => { const f = (window as any).fake; f.reject = { eth_requestAccounts: 4001, wallet_requestPermissions: 4001 }; });
     await connect(page);
@@ -351,9 +424,9 @@ await Promise.all([
     }
     is('a placeholder was not filled in', !/<!-- (part|contracts)/.test(await page.content()));
     const addresses = await page.locator('.addresses a').evaluateAll((all) => all.map((a) => (a as HTMLAnchorElement).href));
-    // Three per network, four once the delivery fee is live
+    // Four per network (a router of each coin, the Mailbox, the PQ module), five once the delivery fee is live
     const half = addresses.length / 2;
-    is(`wrong address links ${addresses}`, [6, 8].includes(addresses.length) && new Set(addresses).size === addresses.length
+    is(`wrong address links ${addresses}`, [8, 10].includes(addresses.length) && new Set(addresses).size === addresses.length
       && addresses.every((href, i) => href.startsWith(i < half ? 'https://sepolia.etherscan.io/address/0x' : 'https://testnet.qmsscan.io/address/0x')));
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await page.locator('.copy').first().click();

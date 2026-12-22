@@ -63,7 +63,7 @@
       <section id="use">
         <h2>Use the bridge</h2>
         <ol class="numbered">
-          <li><strong>Get test coins.</strong> Sending from Sepolia takes SepoliaETH, from the <a href="https://sepolia-faucet.pk910.de" target="_blank" rel="noopener noreferrer">Sepolia faucet</a>. Sending back also takes a little QMS for the <!-- if fees -->fees<!-- else -->network fee<!-- end -->, from the <a href="https://faucet.testnet.qms.finance" target="_blank" rel="noopener noreferrer">QMS faucet</a>.</li>
+          <li><strong>Get test coins.</strong> The <!-- if fees -->fees are<!-- else -->network fee is<!-- end --> paid in the coin of the network you send from: SepoliaETH from the <a href="https://sepolia-faucet.pk910.de" target="_blank" rel="noopener noreferrer">Sepolia faucet</a>, QMS from the <a href="https://faucet.testnet.qms.finance" target="_blank" rel="noopener noreferrer">QMS faucet</a>. Sending qETH back therefore takes a little QMS, and sending qQMS back a little SepoliaETH.</li>
           <li><strong>Connect a wallet.</strong> The site reads your address and balances. It does not ask for a signature.</li>
           <li><strong>Enter an amount.</strong> Balance, <!-- if fees -->fees<!-- else -->fee<!-- end -->, daily limit and the state of both networks are checked before your wallet opens.</li>
           <li><strong>Confirm once.</strong> A transfer is a single transaction, without a token approval.</li>
@@ -100,6 +100,7 @@
             <li><strong>Release</strong><span>SepoliaETH leaves the vault</span></li>
           </ol>
         </figure>
+        <p>QMS takes the same steps the other way round. It is locked on QMS Testnet, signed once its block is final, and minted as qQMS on Sepolia. On the way back qQMS is burned on Sepolia, signed after 8 blocks, and QMS leaves its vault.</p>
         <p>Messages travel over Hyperlane, through contracts that Quoridge deployed on both chains. A message leaving QMS is signed once the network reports its block as <code>finalized</code>. The signers rely on that report and do not verify the finalization proof themselves.</p>
       </section>
 
@@ -152,8 +153,10 @@
           <div><dt>Sent</dt><dd>On Sepolia, the sending block is at least 8 blocks deep. On QMS Testnet, its RPC reports the block as <code>finalized</code>.</dd></div>
           <div><dt>Accepted</dt><dd>The receiving contract required all four delivery checks, and the Mailbox recorded the delivery.</dd></div>
         </dl>
+        <p>Anybody can send a message through a Mailbox to a contract of their own, which may name a security module that accepts everything. The passport therefore accepts only a message from one of the bridge's routers to its counterpart. It checks the post-quantum signatures with the module the bridge deployed, over bytes it works out itself from that module's route, and the module must give the same bytes.</p>
         <p>The contract keeps only a hash of each ML-DSA-44 public key, so the keys themselves come with this site. The browser uses a key only when its SHAKE256 hash matches the one in the contract. A wrong key therefore fails the check and cannot make one pass.</p>
         <p>The passport reads the chains through public RPCs, asking the next one when one fails or no longer keeps old data, while the signers wait for two of three Sepolia providers to agree. It reads the checks as the contracts hold them now: had the owner replaced them since the delivery, the passport could not confirm the transfer. The code that runs the checks also comes from this site, and the ML-DSA-44 library, <code>@noble/post-quantum</code>, has not been independently audited.</p>
+        <p>All signers are run by the Quoridge operator for now. On QMS Testnet the passport, like the signers, takes finality from the RPC's report and does not verify the finalization proof.</p>
       </section>
 
       <section id="assets">
@@ -163,11 +166,12 @@
             <thead><tr><th scope="col">Asset</th><th scope="col">Locked on</th><th scope="col">Minted as</th><th scope="col">Daily limit</th></tr></thead>
             <tbody>
               <tr><th scope="row">SepoliaETH</th><td>Sepolia</td><td>qETH</td><td>5</td></tr>
+              <tr><th scope="row">QMS</th><td>QMS Testnet</td><td>qQMS</td><td>500</td></tr>
               <tr><th scope="row">tUSD</th><td>Sepolia</td><td>qtUSD</td><td>10,000</td></tr>
             </tbody>
           </table>
         </div>
-        <p>The bridge page offers SepoliaETH. tUSD is a token of our own for testing and is not on the page.</p>
+        <p>The bridge page offers SepoliaETH and QMS; the asset can be chosen at either end. tUSD is a token of our own for testing and is not on the page.</p>
         <p>The prefix q stands for Quoridge. These tokens are issued by the bridge and are not official versions of the assets they represent.</p>
         <p>Each asset has its own vault, its own emergency stop and its own limit for each direction. A limit refills continuously over 24 hours. Starting from a full limit, up to about twice the amount can pass within one day.</p>
       </section>
@@ -206,7 +210,7 @@
           <div><dt>Classical keys remain</dt><dd>Wallets and the owner account use ECDSA. Someone able to break ECDSA could take over either, whatever the bridge itself verifies.</dd></div>
           <div><dt>One source for QMS</dt><dd>If the public RPC of QMS Testnet returned false data, both groups of signers would be misled. A dedicated QMS node and verified finalization proofs would remove this dependency.</dd></div>
           <div><dt>Short wait on Sepolia</dt><dd>Eight blocks are faster than full finality. A deeper reorganization could leave minted tokens without backing. The daily limit bounds the loss.</dd></div>
-          <div><dt>Testnet resets</dt><dd>QMS Testnet can be reset at any time. qETH would disappear, while the SepoliaETH behind it stays locked.</dd></div>
+          <div><dt>Testnet resets</dt><dd>QMS Testnet can be reset at any time. qETH would disappear, while the SepoliaETH behind it stays locked. The QMS in its vault would disappear too, and the qQMS on Sepolia would be left without backing.</dd></div>
           <div><dt>One machine</dt><dd>The signers and the relayer share one computer. An outage delays transfers but does not lose them.</dd></div>
         </dl>
       </section>

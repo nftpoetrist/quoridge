@@ -42,6 +42,10 @@ button, input { font: inherit; color: inherit; }
 :root { --strip: 44px; }
 html { scroll-padding-bottom: calc(var(--strip) + 12px); }
 body { padding-bottom: var(--strip); }
+/* The arrow stays an arrow over text (the user asked for it); text can still be selected. Links and buttons set their own
+   cursor, and a field you type into keeps the text cursor, so that it is clear where typing goes. */
+html { cursor: default; }
+input, textarea { cursor: text; }
 .strip { position: fixed; z-index: 4; right: 0; bottom: 0; left: 0; border-top: 1px solid rgb(255 255 255 / 0.09); background: rgb(17 13 35 / 0.86); backdrop-filter: blur(14px); }
 .strip nav { display: flex; align-items: center; gap: 26px; width: min(1120px, 100% - 40px); height: calc(var(--strip) - 1px); margin: 0 auto; color: var(--muted); font-size: 14px; line-height: 1; }
 .strip nav > span { flex-shrink: 0; white-space: nowrap; }
@@ -140,6 +144,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
   border-radius: 16px 6px 6px 6px;
   background: color-mix(in oklab, #1e1938, var(--sepolia) 8%);
 }
+.end.sepolia { position: relative; }
 .end.qms {
   position: relative;
   border-radius: 6px 16px 6px 6px;
@@ -167,11 +172,14 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
 }
 /* The whole tile opens the list. */
 .pick::after { content: ""; position: absolute; inset: 0; border-radius: inherit; transition: background 0.15s; }
-.pick:hover::after, .pick[aria-expanded="true"]::after { background: rgb(255 255 255 / 0.04); }
+.pick:enabled:hover::after, .pick[aria-expanded="true"]::after { background: rgb(255 255 255 / 0.04); }
+.pick:disabled { cursor: not-allowed; }
 .pick:focus-visible { outline: 0; }
 .pick:focus-visible::after { outline: 2px solid var(--sepolia); outline-offset: -2px; }
 .chevron { width: 12px; height: 12px; margin-left: 2px; fill: none; stroke: var(--muted); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.15s; }
 [aria-expanded="true"] .chevron { transform: rotate(180deg); }
+/* On Sepolia the icon comes first and the text is on the left, as the mirror image of QMS Testnet. */
+.end.sepolia .pick { grid-template-columns: 40px minmax(0, 1fr); text-align: left; }
 
 .assets {
   position: absolute;
@@ -202,6 +210,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
 }
 .assets .icon { width: 32px; height: 32px; }
 .assets strong { font-size: 16px; }
+.end.sepolia .assets { right: auto; left: 0; }
 .assets [aria-current] { background: rgb(255 255 255 / 0.07); }
 .assets button:disabled { opacity: 0.4; cursor: not-allowed; }
 
@@ -317,6 +326,12 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
 .status .about.error { color: var(--warning); }
 .submit.quiet { margin-top: 8px; background: none; color: var(--muted); padding: 10px; font-size: 15px; }
 .submit.quiet:hover:enabled { background: rgb(255 255 255 / 0.05); color: var(--text); }
+.actions:has(> :nth-child(2)) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.actions:has(> :nth-child(2)) > .submit { margin: 0; }
+@media (max-width: 480px) {
+  .actions:has(> :nth-child(2)) { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .actions:has(> :nth-child(2)) > .submit.quiet { margin-top: 8px; }
+}
 
 /* The round mark of a check, used by the transfer passport and the note below. */
 .pp-mark { width: 20px; height: 20px; margin-top: 1px; overflow: visible; }
@@ -497,8 +512,10 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
 @media (max-width: 480px) {
   .end, .pick { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .end { padding: 16px; }
-  .end > .name strong, .pick strong { font-size: clamp(15px, 4.7vw, 18px); }
+  .pick strong { font-size: clamp(15px, 4.7vw, 18px); }
   .pick .icon { order: -1; justify-self: end; }
+  .end.sepolia .pick { grid-template-columns: minmax(0, 1fr); }
+  .end.sepolia .pick .icon { justify-self: start; }
   .amount { padding: 16px; }
   .amount input { font-size: 38px; }
 }

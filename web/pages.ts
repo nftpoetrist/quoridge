@@ -15,18 +15,20 @@ function feesLive(): boolean {
 /** Two tables, one per network, or a sentence when the bridge was not deployed from this computer. */
 function contracts(): string {
   const { bridges, routes, fees } = readState();
-  const eth = bridges.ETH?.routers;
+  const eth = bridges.ETH?.routers, qms = bridges.QMS?.routers;
   if (!eth || !routes.sepolia || !routes.qmstestnet) return '<p>This copy of the site was built without a deployment.</p>';
   // Listed once every router charges the delivery fee.
   const paymaster = (n: 'sepolia' | 'qmstestnet') => (feesLive() ? [['Gas paymaster', fees![n]!.igp!]] as const : []);
+  // The routes of the QMS coin, if it was deployed: its vault is on QMS Testnet, its token on Sepolia.
+  const coin = (label: string, n: 'sepolia' | 'qmstestnet') => (qms ? [[label, qms[n]]] as const : []);
   const networks = [
     { name: 'Sepolia', explorer: 'https://sepolia.etherscan.io', list: [
-      ['SepoliaETH vault', eth.sepolia], ['Mailbox', coreAddress('sepolia', 'mailbox')],
+      ['SepoliaETH vault', eth.sepolia], ...coin('qQMS token', 'sepolia'), ['Mailbox', coreAddress('sepolia', 'mailbox')],
       ['QuoridgePqIsm', routes.qmstestnet.ism], // a module checks what comes from the other chain
       ...paymaster('sepolia'),
     ] },
     { name: 'QMS Testnet', explorer: 'https://testnet.qmsscan.io', list: [
-      ['qETH token', eth.qmstestnet], ['Mailbox', coreAddress('qmstestnet', 'mailbox')],
+      ['qETH token', eth.qmstestnet], ...coin('QMS vault', 'qmstestnet'), ['Mailbox', coreAddress('qmstestnet', 'mailbox')],
       ['QuoridgePqIsm', routes.sepolia.ism],
       ...paymaster('qmstestnet'),
     ] },

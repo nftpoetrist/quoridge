@@ -1,19 +1,31 @@
 // The transfer passport: checks one delivered transfer again, in the browser, from the two chains
-// alone. No server of ours is asked. The ML-DSA-44 public keys are published with the site and are
-// only trusted once their hash matches the one the bridge contract keeps on chain.
+// alone. No server of ours is asked. It accepts only a message from one of the bridge's routers to its
+// counterpart, and checks the post-quantum signatures with the bridge's own module, over bytes it works
+// out itself. The ML-DSA-44 public keys are published with the site and are only trusted once their
+// hash matches the one the bridge contract keeps on chain.
 import { shake256 } from '@noble/hashes/sha3.js';
 import { ml_dsa44 } from '@noble/post-quantum/ml-dsa.js';
 import {
-  bytesToHex, decodeAbiParameters, decodeFunctionData, encodePacked, getAddress, hexToBigInt, hexToBytes, hexToNumber, keccak256,
+  bytesToHex, decodeAbiParameters, decodeFunctionData, encodePacked, getAddress, hexToBigInt, hexToBytes, hexToNumber, keccak256, pad,
   parseAbi, parseEventLogs, recoverMessageAddress, size, slice, TransactionNotFoundError, TransactionReceiptNotFoundError,
   type Address, type Hash, type Hex,
 } from 'viem';
+import { encodeAttestation, type Route } from '../../attester/src/attestation.ts';
 import { dispatchAbi, parseMessage } from '../../attester/src/message.ts';
-import { chainOf, confirmations, contracts, fromAny, missing, readOnly, type Side } from './chains.ts';
+import { offered, routerOf, symbol } from './assets.ts';
+import { chainOf, confirmations, contracts, fromAny, missing, other, readOnly, type Side } from './chains.ts';
 
-/** Filled in by vite.config.ts: the signers' ML-DSA-44 public keys, by the network whose transfers they sign. */
-declare const __PQ_KEYS__: Record<Side, Hex[]> | null;
-const pqPublicKeys = __PQ_KEYS__;
+/** Filled in by vite.config.ts from the deployment. Public: everything in it is also on chain. */
+declare const __PASSPORT__: {
+  /** The signers' ML-DSA-44 public keys, by the network whose transfers they sign. */
+  keys: Record<Side, Hex[]> | null;
+  /** The PQ module that checks transfers from this network, and the route its signatures are bound to. */
+  routes: Record<Side, Route & { ism: Address }>;
+  /** The two routers of every asset. */
+  routers: Record<Side, Address>[];
+} | null;
+const passport = __PASSPORT__;
+const NOT_OURS = 'The receiving side does not have the checks this page knows';
 
 const abi = parseAbi([
   'function process(bytes metadata, bytes message)',
@@ -34,8 +46,6 @@ const MESSAGE_ID_MULTISIG = 5, CCIP_READ = 7;
 /** An error whose message is written for the reader: the transfer is not there yet, or not one of the bridge. */
 export class Explained extends Error {}
 
-export const otherSide = (side: Side): Side => (side === 'sepolia' ? 'qms' : 'sepolia');
-
 export interface Delivery {
   from: Side;
   to: Side;
@@ -55,17 +65,22 @@ export interface Delivery {
 /** Finds the transfer sent in `hash` and the transaction that delivered it. */
 export async function findDelivery(from: Side, hash: Hash): Promise<Delivery> {
   const c = contracts;
-  if (!c) throw new Explained('This site was built without a deployment');
-  const to = otherSide(from);
+  if (!c || !passport) throw new Explained('This site was built without a deployment');
+  const to = other(from);
   const origin = readOnly(from), destination = readOnly(to);
   const receipt = await fromAny(from, (client) => client.getTransactionReceipt({ hash }).catch(missing(TransactionReceiptNotFoundError)));
   if (!receipt) throw new Explained(`No transaction with this hash on ${chainOf[from].name}`);
-  const sent = parseEventLogs({ abi: dispatchAbi, logs: receipt.logs }).filter((log) => getAddress(log.address) === getAddress(c[from].mailbox));
-  if (sent.length !== 1) throw new Explained(`No transfer of the bridge was sent in this transaction on ${chainOf[from].name}`);
+  const sent = parseEventLogs({ abi: dispatchAbi, logs: receipt.logs }).filter((log) => getAddress(log.address) === getAddress(c.mailbox[from]));
+  const notOurs = `No transfer of the bridge was sent in this transaction on ${chainOf[from].name}`;
+  if (sent.length !== 1) throw new Explained(notOurs);
   const message = sent[0]!.args.message;
-  const { id, recipient } = parseMessage(message);
+  const { id, sender, recipient } = parseMessage(message);
+  // Anybody can send a message through the Mailbox, to a contract that names a security module of its own.
+  // Only a message from one of the bridge's routers to its counterpart is a transfer of the bridge.
+  const same = (a: Hex, b: Address) => a.toLowerCase() === pad(b).toLowerCase();
+  if (!passport.routers.some((pair) => same(sender, pair[from]) && same(recipient, pair[to]))) throw new Explained(notOurs);
 
-  const { mailbox } = c[to];
+  const mailbox = c.mailbox[to];
   const block = await fromAny(to, async (client) => BigInt(await client.readContract({ address: mailbox, abi, functionName: 'processedAt', args: [id] })) || undefined);
   if (!block) throw new Explained(`This transfer has not arrived on ${chainOf[to].name} yet`);
   const processed = await fromAny(to, async (client) => (await client.getContractEvents({ address: mailbox, abi, eventName: 'ProcessId', args: { messageId: id }, fromBlock: block, toBlock: block }))[0]);
@@ -90,18 +105,22 @@ export async function findDelivery(from: Side, hash: Hash): Promise<Delivery> {
     try {
       const start = hexToNumber(slice(metadata, i * 8, i * 8 + 4, { strict: true })), end = hexToNumber(slice(metadata, i * 8 + 4, i * 8 + 8, { strict: true }));
       return start === end ? '0x' as Hex : slice(metadata, start, end, { strict: true });
-    } catch { throw new Explained('The receiving side does not have the checks this page knows'); }
+    } catch { throw new Explained(NOT_OURS); }
   });
   const modules = await Promise.all(addresses.map(async (address, i) => (
     { address, type: await destination.readContract({ address, abi, functionName: 'moduleType' }), metadata: parts[i]! }
   )));
 
-  const listed = getAddress(router) === getAddress(c[to].router);
+  // The asset is known by its pair of routers, which was checked above to be one of the bridge's.
+  const listed = offered.find((asset) => {
+    const mine = routerOf(asset, from), theirs = routerOf(asset, to);
+    return !!mine && !!theirs && same(sender, mine) && same(recipient, theirs);
+  });
   const body = slice(message, 77);
   return {
     from, to, id, message,
     amount: size(body) >= 64 ? hexToBigInt(slice(body, 32, 64)) : 0n, // TokenMessage: recipient, then amount
-    symbols: listed ? (from === 'sepolia' ? ['SepoliaETH', 'qETH'] : ['qETH', 'SepoliaETH']) : undefined,
+    symbols: listed ? [symbol(listed, from), symbol(listed, to)] : undefined,
     origin: { hash, block: receipt.blockNumber, time: Number(originBlock.timestamp) },
     delivery: { hash: processed.transactionHash, block, time: Number(deliveryBlock.timestamp), ok: delivered.status === 'success' },
     modules, needed,
@@ -112,7 +131,7 @@ export interface Result { ok: boolean; detail: string; ms?: number; data?: Recor
 
 const only = (d: Delivery, type: number) => {
   const found = d.modules.filter((m) => m.type === type);
-  if (found.length !== 1) throw new Explained('The receiving side does not have the checks this page knows');
+  if (found.length !== 1) throw new Explained(NOT_OURS);
   return found[0]!;
 };
 
@@ -120,6 +139,8 @@ const only = (d: Delivery, type: number) => {
 export async function checkEcdsa(d: Delivery): Promise<Result> {
   const m = only(d, MESSAGE_ID_MULTISIG);
   const { origin } = parseMessage(d.message);
+  // Data the network did deliver, but that cannot be a checkpoint: a failed check, not an unanswered one.
+  if (size(m.metadata) < 68) throw new Explained('The classical signatures are not in the delivery');
   const hook = slice(m.metadata, 0, 32), root = slice(m.metadata, 32, 64), index = hexToNumber(slice(m.metadata, 64, 68));
   // CheckpointLib.digest in Hyperlane core, then the "Ethereum Signed Message" prefix.
   const domainHash = keccak256(encodePacked(['uint32', 'bytes32', 'string'], [origin, hook, 'HYPERLANE']));
@@ -141,18 +162,32 @@ export async function checkEcdsa(d: Delivery): Promise<Result> {
   };
 }
 
-/** The post-quantum half: our own module, ML-DSA-44 over the attestation the contract itself defines. */
+/**
+ * The post-quantum half: the bridge's own module, ML-DSA-44 over the attestation worked out here from the
+ * route the module is bound to. The contract's own `attestation()` must give the same bytes.
+ */
 export async function checkMlDsa(d: Delivery): Promise<Result> {
   const m = only(d, CCIP_READ);
+  const route = passport?.routes[d.from];
+  if (!route) throw new Explained('This site was built without a deployment');
+  if (getAddress(m.address) !== getAddress(route.ism)) throw new Explained('The post-quantum module is not the one the bridge deployed');
   const chain = readOnly(d.to);
-  const keys = pqPublicKeys?.[d.from];
+  const keys = passport?.keys?.[d.from];
   if (!keys) throw new Explained('This site was built without the ML-DSA-44 public keys');
-  const [indexes, signatures] = decodeAbiParameters([{ type: 'uint256[]' }, { type: 'bytes[]' }], m.metadata);
+  let indexes: readonly bigint[], signatures: readonly Hex[];
+  try {
+    [indexes, signatures] = decodeAbiParameters([{ type: 'uint256[]' }, { type: 'bytes[]' }], m.metadata);
+  } catch { throw new Explained('The post-quantum signatures are not in the delivery'); }
+  const expected = bytesToHex(encodeAttestation(route, d.id));
   const [signed, pointers, threshold] = await Promise.all([
     chain.readContract({ address: m.address, abi, functionName: 'attestation', args: [parseMessage(d.message).destination, d.id] }),
     chain.readContract({ address: m.address, abi, functionName: 'preparedKeys' }),
     chain.readContract({ address: m.address, abi, functionName: 'threshold' }),
   ]);
+  if (signed.toLowerCase() !== expected) throw new Explained('The post-quantum module signs other bytes than this page expects');
+  if (indexes.length !== signatures.length || indexes.some((i) => i >= BigInt(pointers.length) || i >= BigInt(keys.length))) {
+    throw new Explained('A post-quantum signature names a signer the module does not have');
+  }
   const blobs = await Promise.all(indexes.map((i) => chain.getCode({ address: pointers[Number(i)]! })));
   let ms = 0;
   const good: string[] = [];
@@ -162,7 +197,7 @@ export async function checkMlDsa(d: Delivery): Promise<Result> {
     const tr = blobs[j] && size(blobs[j]!) > 65 ? slice(blobs[j]!, 1, 65) : undefined;
     const sameKey = tr === bytesToHex(shake256(key, { dkLen: 64 }));
     const started = performance.now();
-    const valid = sameKey && ml_dsa44.verify(hexToBytes(signatures[j]!), hexToBytes(signed), key);
+    const valid = sameKey && ml_dsa44.verify(hexToBytes(signatures[j]!), hexToBytes(expected), key);
     ms += performance.now() - started;
     if (valid && !good.includes(String(index))) good.push(String(index));
   }
@@ -188,7 +223,7 @@ export async function checkOrigin(d: Delivery): Promise<Result> {
 
 /** The receiving contract ran every module and recorded the delivery. */
 export async function checkAccepted(d: Delivery): Promise<Result> {
-  const delivered = await readOnly(d.to).readContract({ address: contracts![d.to].mailbox, abi, functionName: 'delivered', args: [d.id] });
+  const delivered = await readOnly(d.to).readContract({ address: contracts!.mailbox[d.to], abi, functionName: 'delivered', args: [d.id] });
   const all = d.needed === d.modules.length;
   const required = all ? `It required all ${d.modules.length} of its checks` : `It required only ${d.needed} of its ${d.modules.length} checks`;
   return { ok: delivered && d.delivery.ok && all, detail: `${required}${delivered ? ' and recorded the delivery' : ', but the delivery is not recorded'}` };
