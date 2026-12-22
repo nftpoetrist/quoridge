@@ -113,6 +113,7 @@ let failed = 0, count = 0;
 
 interface Visit { page: Page; sent: Hash[]; change: (edit: ((tx: any) => any) | undefined) => void }
 async function test(name: string, account: Address, run: (visit: Visit) => Promise<void>) {
+  if (process.env.ONLY && !name.includes(process.env.ONLY)) return; // ONLY=<part of a name> runs only those tests
   count++;
   const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
   const page = await context.newPage();
@@ -339,6 +340,36 @@ try {
     }),
   ]);
 
+  await test('the balance follows a transfer as soon as it is sent', await person(), async ({ page, sent }) => {
+    await see(page, 'Balance 10');
+    const reverse = () => page.getByRole('button', { name: 'Reverse direction' }).click();
+    await reverse();
+    await see(page, 'Balance 0'); // qETH, read once and kept by the page
+    await reverse();
+    await see(page, 'Balance 10');
+    await amount(page, '1.5');
+    await see(page, 'Delivery fee');
+    await press(page, 'Bridge');
+    await see(page, 'Transfer on its way');
+    await sepolia.client.waitForTransactionReceipt({ hash: sent[0]! });
+    // Measured before the fix: the old balance, and its Max, for 11 s after the block.
+    await press(page, 'New transfer');
+    await page.waitForFunction(() => /^Balance 8\.\d/.test(document.querySelector('.balance')?.textContent ?? ''), null, { timeout: 3_000 });
+    await deliver(sepolia, qms, sent[0]!);
+    await page.locator('.pp-toast').waitFor();
+    await page.waitForTimeout(1000);
+    await page.evaluate(() => {
+      (window as any).seenBalances = [];
+      new MutationObserver(() => { const t = document.querySelector('.balance')?.textContent; const seen = (window as any).seenBalances; if (t && seen.at(-1) !== t) seen.push(t); })
+        .observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    await reverse();
+    await page.waitForFunction(() => /^Balance 1\.5/.test(document.querySelector('.balance')?.textContent ?? ''));
+    // Measured before the fix: "Balance 0" first.
+    const seen: string[] = await page.evaluate(() => (window as any).seenBalances);
+    assert.ok(seen.every((t) => /^Balance (1\.5|…)/.test(t)), `reversing showed an old balance: ${seen}`);
+  });
+
   await test('a passport link checks the transfer for anyone, and wrong links are explained', a, async ({ page }) => {
     const open = async (query: string) => { await page.goto(`http://localhost:${PORT}/passport${query}`); };
     await open(`?from=sepolia&tx=${arrivedThere}`);
@@ -393,8 +424,8 @@ try {
   });
 
   // The passport's own checks, run here against the forks, with the delivery changed in ways an attacker or a broken RPC could.
-  count++;
-  try {
+  if (!process.env.ONLY) try { // needs the transfer of the first test
+    count++;
     const keys = JSON.parse(readFileSync(`${dir}/pq-public-keys.json`, 'utf8'));
     Object.assign(globalThis, {
       __BRIDGE__: { rpcUrls: { sepolia: [sepolia.url], qms: [qms.url] }, contracts: { sepolia: { router: sepolia.router, mailbox: sepolia.mailbox }, qms: { router: qms.router, mailbox: qms.mailbox } }, confirmations: chains.sepolia.finality },

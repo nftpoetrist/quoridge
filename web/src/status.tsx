@@ -1,5 +1,5 @@
 // One transfer from the wallet to the other network.
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useAccount, useSwitchChain, useWatchAsset } from 'wagmi';
 import { removeTransfer, updateTransfer, useTransfers } from './store.ts';
@@ -21,8 +21,17 @@ export function Followers() {
   return useTransfers().filter((t) => !t.result).map((t) => <Follower key={t.id} transfer={t} />);
 }
 function Follower({ transfer }: { transfer: Transfer }) {
-  const { data } = useProgress(transfer);
+  const { data, dataUpdatedAt } = useProgress(transfer);
+  const queries = useQueryClient();
+  const reads = useRef(0);
   useEffect(() => { if (data?.learned) updateTransfer(transfer.id, data.learned); }, [data, transfer.id]);
+  // Once the transaction is in a block, the balance, the room left today and the fee are out of date. They are read
+  // again then, and once more a poll later, in case the RPC that answers them is a block behind the one that saw it.
+  useEffect(() => {
+    if (!data || data.step === 'sending' || reads.current >= 2) return;
+    reads.current++;
+    for (const key of ['balances', 'room', 'fee']) void queries.invalidateQueries({ queryKey: [key, transfer.from] });
+  }, [dataUpdatedAt, transfer.from]);
   return null;
 }
 

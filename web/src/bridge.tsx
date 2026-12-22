@@ -39,12 +39,16 @@ function useBridgeState(from: Side) {
   const balances = useQuery({ queryKey: ['balances', from, address], queryFn: () => readBalances(from, address!), enabled: !!address && !!contracts, refetchInterval });
   const funded = !!balances.data && balances.data.token > 0n && balances.data.coins > 0n;
   const fee = useQuery({ queryKey: ['fee', from, address], queryFn: () => readFee(from, address!), enabled: funded, refetchInterval, retry: 1 });
-  // An old value is not shown once a later read failed.
-  const fresh = <T,>(query: { isError: boolean; data: T | undefined }) => (query.isError ? undefined : query.data);
+  // An old value is not shown: not once a later read failed, nor when it is older than the polling explains, as when the
+  // other direction comes back after a while or the tab was in the background. "…" is shown until it has been read again.
+  const fresh = <T,>(query: { isError: boolean; data: T | undefined; dataUpdatedAt: number }) =>
+    (query.isError || Date.now() - query.dataUpdatedAt > refetchInterval + 5_000 ? undefined : query.data);
   return {
     modules: modules.data, room: fresh(room), balances: fresh(balances), fee: fresh(fee)?.fee, likelyFee: fresh(fee)?.likely, delivery: fresh(fee)?.delivery,
     balanceFailed: balances.isError || !contracts, bridgeFailed: modules.isError || room.isError || !contracts,
-    refresh: () => { for (const key of ['modules', 'room', 'balances']) void queries.invalidateQueries({ queryKey: [key] }); },
+    // Balances are read again on both sides, also the one not on screen, so that reversing shows the new value at once.
+    refresh: () => { for (const key of ['modules', 'room', 'balances']) void queries.invalidateQueries({ queryKey: [key], refetchType: key === 'balances' ? 'all' : 'active' }); },
+    reread: () => { for (const key of ['balances', 'room', 'fee']) void queries.invalidateQueries({ queryKey: [key, from] }); },
   };
 }
 
@@ -58,7 +62,7 @@ export function Bridge({ connect, noWallet }: { connect: Connect; noWallet: bool
   const { address, chainId, status } = useAccount();
   const { openConnectModal } = useConnectModal();
   const { switchChainAsync } = useSwitchChain();
-  const { modules, room, balances, fee, likelyFee, delivery, balanceFailed, bridgeFailed, refresh } = useBridgeState(from);
+  const { modules, room, balances, fee, likelyFee, delivery, balanceFailed, bridgeFailed, refresh, reread } = useBridgeState(from);
 
   const source = sides[from];
   const target = sides[other(from)];
@@ -183,7 +187,7 @@ export function Bridge({ connect, noWallet }: { connect: Connect; noWallet: bool
   }
 
   const open = transfers.find((t) => t.id === shown);
-  if (open) return <>{toast}<Status key={open.id} transfer={open} close={() => setShown(undefined)} /></>;
+  if (open) return <>{toast}<Status key={open.id} transfer={open} close={() => { setShown(undefined); reread(); }} /></>;
 
   return (
     <>{toast}<form className="card" data-direction={from === 'sepolia' ? 'out' : 'back'} onSubmit={submit}>
