@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c091a">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Checks one Quoridge transfer again in your browser: its classical and post-quantum signatures, read from the chains.">
+  <title>Quoridge Transfer Passport</title>
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/instrument-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/src/style.css">
+  <link rel="stylesheet" href="/src/transition.css">
+  <!-- part: transition -->
+  <script type="module" src="/src/passport-page.tsx"></script>
+</head>
+<body class="passport-page">
+  <!-- part: symbols -->
+
+  <div class="stage">
+    <div class="background" aria-hidden="true">
+      <canvas id="tiles"></canvas>
+      <canvas id="grid"></canvas>
+      <div class="edges"></div>
+    </div>
+    <header class="navbar">
+      <a class="wordmark" href="/"><img src="/logo.svg" width="35" height="30" alt="">Quoridge</a>
+      <a class="connect" href="/">Open bridge</a>
+    </header>
+    <!-- src/passport-page.tsx fills this in. -->
+    <main id="app"></main>
+  </div>
+
+  <!-- part: strip -->
+</body>
+</html>

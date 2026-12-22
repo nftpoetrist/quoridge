@@ -1,0 +1,81 @@
+/* The transfer passport. Each movement runs once; nothing keeps glowing. The round marks are in style.css. */
+
+/* On its own page the card starts at the top, so that it does not move while it grows. */
+.passport-page main { place-items: start center; }
+
+/* On the bridge the card only changes its content; on its own page it comes in like the bridge does. */
+.passport .status { animation: pp-fade 0.35s ease-out both; }
+.passport-page .passport { animation: pp-in 0.5s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.passport-page .passport .status { animation: none; }
+@keyframes pp-fade { from { opacity: 0; } }
+@keyframes pp-in { from { opacity: 0; transform: translateY(10px); } }
+
+.pp-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 22px; }
+.pp-badge { padding: 4px 9px; border-radius: 999px; background: rgb(255 255 255 / 0.07); color: var(--muted); font-size: 12px; font-weight: 600; line-height: 1; letter-spacing: 0.02em; }
+.pp-badge.good { background: color-mix(in oklab, var(--qms), transparent 78%); color: #d4caff; }
+.passport .pp-when { margin-top: 4px; color: var(--muted); font-size: 14px; }
+.passport .sum.pp-loading { color: var(--muted); font-size: 18px; font-weight: 400; letter-spacing: 0; min-height: 36px; padding-top: 8px; }
+.passport .pp-retry { margin: 10px 0 0; font-size: 14px; }
+
+/* The route: Sepolia on the left and QMS on the right, as everywhere on the site. */
+.pp-lane { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; margin-top: 20px; color: var(--muted); font-size: 13px; font-weight: 500; }
+.pp-lane .pp-end { display: flex; align-items: center; gap: 7px; }
+.pp-lane .pp-end::before { content: ""; width: 8px; height: 8px; border-radius: 50%; }
+.pp-lane .pp-sepolia-end::before { background: var(--sepolia); }
+.pp-lane .pp-qms-end { flex-direction: row-reverse; }
+.pp-lane .pp-qms-end::before { background: var(--qms); }
+.pp-lane .pp-track { position: relative; height: 2px; border-radius: 2px; background: linear-gradient(to right, color-mix(in oklab, var(--sepolia), transparent 55%), color-mix(in oklab, var(--qms), transparent 55%)); overflow: visible; }
+.pp-lane .pp-dot { position: absolute; top: 50%; left: 0; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: #fff; opacity: 0; }
+.pp-lane.pp-go.pp-from-sepolia .pp-dot { animation: pp-travel 1.3s cubic-bezier(0.45, 0, 0.2, 1) 0.1s both; }
+.pp-lane.pp-go.pp-from-qms .pp-dot { animation: pp-travel-back 1.3s cubic-bezier(0.45, 0, 0.2, 1) 0.1s both; }
+@keyframes pp-travel {
+  0% { left: 0; opacity: 0; background: var(--sepolia); }
+  12% { opacity: 1; }
+  88% { opacity: 1; }
+  100% { left: 100%; opacity: 0; background: var(--qms); }
+}
+@keyframes pp-travel-back {
+  0% { left: 100%; opacity: 0; background: var(--qms); }
+  12% { opacity: 1; }
+  88% { opacity: 1; }
+  100% { left: 0; opacity: 0; background: var(--sepolia); }
+}
+
+/* The checks. */
+.pp-checks { margin: 22px 0 0; padding: 0; list-style: none; }
+.pp-checks li { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 12px; align-items: start; padding: 10px 0; border-top: 1px solid rgb(255 255 255 / 0.06); }
+.pp-checks li:first-child { border-top: 0; padding-top: 0; }
+.pp-checks .pp-title { display: block; color: var(--muted); transition: color 0.3s; }
+.pp-checks .pp-detail { display: block; margin-top: 1px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; opacity: 0.75; }
+.pp-checks .ok .pp-title, .pp-checks .checking .pp-title { color: var(--text); }
+.pp-checks .bad .pp-title, .pp-checks .bad .pp-detail { color: var(--warning); opacity: 1; }
+.pp-checks a { margin-top: 1px; border-radius: 4px; color: #a794ff; font-size: 14px; text-decoration: none; }
+.pp-checks a:hover { color: var(--text); }
+
+/* Appears once, when every check has passed. */
+.pp-seal { display: flex; align-items: center; gap: 12px; margin-top: 16px; padding: 12px 14px; border: 1px solid rgb(255 255 255 / 0.08); border-radius: 14px; background: linear-gradient(to right in oklab, color-mix(in oklab, #1e1938, var(--sepolia) 8%), color-mix(in oklab, #1e1938, var(--qms) 14%)); animation: pp-seal-in 0.45s cubic-bezier(0.2, 0.7, 0.2, 1.2) both; }
+.pp-seal svg { flex: none; width: 26px; height: 26px; }
+.pp-seal svg path:first-child { fill: color-mix(in oklab, var(--qms), transparent 75%); stroke: #b3a2ff; stroke-width: 1.4; stroke-linejoin: round; }
+.pp-seal .pp-seal-tick { fill: none; stroke: #fff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 12; stroke-dashoffset: 12; animation: pp-draw 0.4s ease-out 0.25s forwards; }
+.pp-seal strong { display: block; font-size: 15px; font-weight: 600; }
+.pp-seal span { display: block; color: var(--muted); font-size: 13px; }
+/* The seal's place while the checks run. */
+.pp-seal.pp-seal-space, .pp-seal-space .pp-seal-tick { visibility: hidden; animation: none; }
+@keyframes pp-seal-in { from { opacity: 0; transform: scale(0.97); } }
+
+.passport .pp-limits { margin-top: 16px; color: var(--muted); font-size: 12.5px; line-height: 1.5; opacity: 0.8; }
+
+.pp-tools { display: flex; gap: 20px; margin-top: 14px; }
+.pp-tools .text-button { margin: 0; font-size: 14px; }
+
+.pp-raw { margin: 12px 0 0; font-size: 12.5px; }
+.pp-raw div { padding: 8px 0; border-top: 1px solid rgb(255 255 255 / 0.06); }
+.pp-raw dt { color: var(--muted); }
+.pp-raw dd { margin: 2px 0 0; overflow-wrap: anywhere; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; color: #d9d6ef; }
+
+/* Everything is shown in its last state at once. */
+@media (prefers-reduced-motion: reduce) {
+  .passport, .passport .status, .pp-seal, .pp-lane .pp-dot, .pp-seal .pp-seal-tick { animation: none !important; }
+  .pp-seal .pp-seal-tick { stroke-dashoffset: 0; }
+  .pp-lane .pp-dot { opacity: 0; }
+}

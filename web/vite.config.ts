@@ -7,6 +7,11 @@ import { early, pages } from './pages.ts';
 // The bridge code is the only source for RPCs and addresses (limits are read on chain), so the site cannot disagree
 // with it. QUORIDGE_DIR and QUORIDGE_RPC_* also work here, for a site on local forks.
 const routers = readState().bridges.ETH?.routers;
+// The ML-DSA-44 public keys, by origin chain. Public; the passport checks them against the chain.
+// A constant of their own, because Vite writes a constant out wherever it is used: only the passport has them.
+const pqKeysFile = `${dir}/pq-public-keys.json`;
+const pqKeys = existsSync(pqKeysFile) ? JSON.parse(readFileSync(pqKeysFile, 'utf8')) : null;
+const pqPublicKeys = pqKeys ? { sepolia: pqKeys.sepolia, qms: pqKeys.qmstestnet } : null;
 const bridge = {
   rpcUrls: { sepolia: chains.sepolia.rpcUrls, qms: chains.qmstestnet.rpcUrls },
   // Missing until the bridge has been deployed from this computer.
@@ -43,7 +48,7 @@ const contentSecurityPolicy: Plugin = {
 export default defineConfig({
   resolve: { dedupe: ['viem'] }, // src/transfer.ts shares the message format with attester/
   plugins: [react(), pages, early, contentSecurityPolicy],
-  build: { rolldownOptions: { input: ['index.html', 'docs.html'] } },
-  define: { __BRIDGE__: JSON.stringify(bridge), __EXAMPLE__: JSON.stringify(example) },
+  build: { rolldownOptions: { input: ['index.html', 'docs.html', 'passport.html', '404.html'] } },
+  define: { __BRIDGE__: JSON.stringify(bridge), __PQ_KEYS__: JSON.stringify(pqPublicKeys), __EXAMPLE__: JSON.stringify(example) },
   server: { host: '127.0.0.1', port: 4174, strictPort: true },
 });

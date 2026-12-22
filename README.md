@@ -17,7 +17,9 @@ An asset is locked on its own chain and the same amount is minted on the other o
 | Daily limit, separate for each asset | Hyperlane |
 | Emergency stop, separate for each asset | Hyperlane |
 
-All ten transfers made on the two testnets so far were delivered. A transfer takes about two minutes to QMS Testnet and 32 to 85 seconds back to Sepolia.
+The sender pays two fees, both in the coin of the chain they send from: the network fee of their own transaction and a delivery fee for the delivery on the other chain. The delivery fee goes through Hyperlane's Interchain Gas Paymaster at a fixed rate of 1 SepoliaETH = 1 QMS, and the relayer only delivers transfers that paid it.
+
+All ten transfers made on the two testnets up to 20 December 2026 were delivered. A transfer takes about two minutes to QMS Testnet and 32 to 85 seconds back to Sepolia.
 
 ## Documentation
 
@@ -72,7 +74,7 @@ node web/serve.ts           # http://localhost:4173, reachable from this compute
 (cd web && npm run dev)     # while developing: http://localhost:4174
 ```
 
-The site sends SepoliaETH to QMS Testnet and back and follows each transfer. It needs the deployment in `.local/testnet`. The font is Instrument Sans (SIL OFL 1.1, `web/public/fonts/LICENSE.txt`).
+The site sends SepoliaETH to QMS Testnet and back and follows each transfer. Once a transfer arrives, its transfer passport checks its signatures again in the browser; `/passport` shows it for anyone with the link. It needs the deployment in `.local/testnet`. The font is Instrument Sans (SIL OFL 1.1, `web/public/fonts/LICENSE.txt`).
 
 ## Real testnets
 

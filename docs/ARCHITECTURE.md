@@ -1,6 +1,6 @@
 # Quoridge: architecture
 
-Status (20 December 2026): Stages 0 to 3 are done; Stage 4, the site, is in progress. The bridge runs on the real testnets with the official Hyperlane validator and relayer and has completed real round trips with tUSD, ETH and QMS. The site sends SepoliaETH in both directions and follows each transfer; the Transfer Passport is not built.
+Status (22 December 2026): Stages 0 to 3 are done; Stage 4, the site, is in progress. The bridge runs on the real testnets with the official Hyperlane validator and relayer and has completed real round trips with tUSD, ETH and QMS. The site sends SepoliaETH in both directions, follows each transfer and, once it arrives, checks its signatures again in the browser (the Transfer Passport). The security panel is not built.
 
 ## Goal
 A test bridge between Sepolia and QMS Testnet with hybrid (classical + post-quantum) signatures that shows the proof of every transfer. Testnet only; it carries no real assets.
@@ -57,6 +57,31 @@ The list is in `attester/src/assets.ts`. The local tests and the testnet deploym
 - Paying too much is safe: the rest goes back in the same transaction.
 - The owner could allow a "rebalancer" to move locked assets. None is set, and `testnet.sh check` verifies this.
 
+## Delivery fees
+The sender pays for the delivery on the other chain, in the coin of the chain they send from. Before this, our relayer paid for every delivery, so anyone could empty its wallet with tiny transfers.
+
+**How the leading bridges do it (read on 21 December 2026).** In all of them the user pays when sending.
+| Bridge | How the fee is set | Overpayment |
+|---|---|---|
+| LayerZero V2 | `quoteSend` on chain: destination gas, verifiers and executor | refunded |
+| Chainlink CCIP | `Router.getFee`: gas limit x destination gas price, in the fee token | not refunded; unused gas is billed too |
+| Wormhole Executor | a signed quote with an expiry, paid into escrow | |
+| Across | intent based, the relayer's price from an API | |
+| Hyperlane | Interchain Gas Paymaster (IGP): gas x destination gas price x exchange rate | refunded in the same transaction |
+
+Sources: docs.layerzero.network, docs.chain.link/ccip/billing, wormhole.com/docs, docs.across.to, docs.hyperlane.xyz.
+
+**What we use:** Hyperlane's own IGP, version 12.4.0 like the rest of the deployment, read in the source:
+- On each chain a `StorageGasOracle` holds the other chain's gas price and the exchange rate, and an `InterchainGasPaymaster` behind a proxy turns them into a fee. Each router's hook becomes [Merkle tree, daily limit if any, IGP], so `transferRemote` fails unless the fee is paid. What is paid above the quote goes back to the sender in the same transaction.
+- Fee = (router gas limit + overhead) x stored gas price x rate / 1e10. The routers' own limits are 44,000-68,000 gas; the overhead adds 3.1M for deliveries to QMS Testnet and 3.5M to Sepolia, the largest real delivery (2.85M and 3.21M) plus about 10%. The two ML-DSA verifications are most of it.
+- **Rate 1 SepoliaETH = 1 QMS**, fixed. Test coins have no market price. Only the owner can change it.
+- **Gas price:** a fee keeper in the services reads the other chain's price every 5 minutes (the middle of three answers on Sepolia, the one RPC on QMS) and stores it plus 10% when the real price is higher than the stored one or 30% lower. It has its own key, which owns the two oracles and nothing else. It also passes collected fees to the relayer (`claim`) once 0.001 of a coin has piled up.
+- **The relayer** (agents-v4.0.0, read in its source) delivers a message only if gas was paid for at least half of what its delivery is estimated to need (`onChainFeeQuoting`, Hyperlane's default fraction 1/2). It compares gas, not money. Payments for one message add up, so anyone can pay later with `payForGas` and the message is then delivered.
+- **The switch:** messages sent before the routers charged, and not delivered then, are listed by id in the deployment record, and the relayer delivers those without a payment. The site reads the quote from the router, so it works before and after.
+- **Site:** reads `quoteTransferRemote`, shows the delivery fee next to the network fee and sends the quote plus 10%.
+
+**Limits:** fees are collected in the sending chain's coin but spent in the other one's. With traffic in both directions the relayer's two balances refill each other; if it is one-sided, one of them still has to be topped up by hand. A wrong stored price makes fees too high or too low; deliveries do not depend on it, because the relayer checks gas, not money.
+
 ## Components
 1. `contracts/`: `TestUSD`, `QuoridgePqIsm` and their tests; pinned ML-DSA verifier
 2. `hyperlane/`: network definitions, core and bridge route settings
@@ -68,22 +93,28 @@ The list is in `attester/src/assets.ts`. The local tests and the testnet deploym
 Signers do not sign on request, they only watch the chain. The collector has no keys and cannot forge signatures.
 
 ## Site and wallets
-- **Static pages.** Vite builds the bridge (`index.html`) and the docs (`docs.html`) into `web/dist`; `web/pages.ts` fills in the parts they share and the contract addresses; there is no server code and no server-side key. RPC addresses and contract addresses are read from `attester/src` and `.local/testnet` at build time, so the site cannot disagree with the bridge. The addresses end up in the built files.
+- **Static pages.** Vite builds the bridge (`index.html`), the docs (`docs.html`), the transfer passport (`passport.html`) and a page for unknown addresses (`404.html`) into `web/dist`; `web/pages.ts` fills in the parts they share and the contract addresses; there is no server code and no server-side key. RPC addresses and contract addresses are read from `attester/src` and `.local/testnet` at build time, so the site cannot disagree with the bridge. The addresses end up in the built files.
 - **Wallets:** RainbowKit draws the windows, wagmi keeps the connection. Wallets are found through EIP-6963; older ones through `window.ethereum`. Connecting asks only for the address, never for a signature, and loading the page never opens the wallet.
 - **Balances** come from our own RPC list, not from the wallet. A balance that cannot be read is shown as unavailable, not as zero.
-- **Before the wallet opens** the site reads everything again: both networks, the limits, the pause switch, balances and fee, then simulates the transfer. No approval is needed and the bridge takes no fee. It sends only to the user's own address and refuses contract wallets; EIP-7702 accounts are accepted.
+- **Before the wallet opens** the site reads everything again: both networks, the limits, the pause switch, balances and fees, then simulates the transfer. No approval is needed, and apart from the delivery fee (see "Delivery fees") the bridge takes nothing. It sends only to the user's own address and refuses contract wallets; EIP-7702 accounts are accepted.
 - **Limits** are read from the contracts, on the sending and the receiving side, and the smaller one counts. The real ETH limit is 4.999999999999968, not 5: the contract rounds down to tokens per second.
 - **Gas limit:** the site gives the wallet 1.5 times the estimate. A message that opens a new branch of the Merkle tree costs up to 39% more on Sepolia (304,224 and 422,541 gas measured on a fork), so a plain estimate fails on chain when another message gets in first.
 - **Fee settings:** the site proposes them, because all three Sepolia RPCs suggest a tip of 2 wei and MetaMask then picked its own fee, 0.0009 SepoliaETH on 20 December 2026. The tip is the median of what the last 10 blocks paid; the maximum is twice the base fee plus the tip. The screen shows the likely cost. Max keeps twice the worst case. Afterwards MetaMask showed 0.0002, and the first real transfer paid 0.000146.
 - **"Estimated changes: unavailable" in MetaMask** comes from MetaMask's own simulation service, and a site cannot fill it in. The service supports Sepolia and simulated our transfer without an error in 9 of 9 tries; it does not support QMS Testnet.
-- **Following a transfer** uses only the two chains: receipt, 8 blocks or QMS finality, then `processedAt` in the destination Mailbox. The list is in the browser's local storage, so a reload or a closed page loses nothing. Transactions sped up or cancelled in the wallet are found by their nonce.
+- **Following a transfer** uses only the two chains: receipt, 8 blocks or QMS finality, then `processedAt` in the destination Mailbox. The list is in the browser's local storage, so a reload or a closed page loses nothing. Transactions sped up or cancelled in the wallet are found by their nonce. Receipts and transactions are asked of each RPC in turn: publicnode answers `null` for Sepolia receipts older than about two days (measured 22 December 2026) instead of failing, so a fallback alone would leave an old transfer "on its way" forever.
 - **Content security policy:** only our own files run, and the page can talk only to the four RPCs. Other sites cannot frame it; that part is an HTTP header in `web/serve.ts`, so a future host must send it too.
 - **Versions:** RainbowKit 2.2.11 requires wagmi 2, so wagmi stays at 2.19.5 although 3.x exists. Do not upgrade it alone.
-- **`npm audit`** reports 29 problems (20 December 2026). All come from five packages (`css-what`, `decode-uri-component`, `uuid`, `ws`, `zod`). The bundler's own list of packages in the built site contains none of them. Adding WalletConnect changes that, so check again then.
+- **`npm audit`** reports 29 problems (checked again 22 December 2026). All come from five packages (`css-what`, `decode-uri-component`, `uuid`, `ws`, `zod`), pulled in by the WalletConnect and MetaMask SDK parts of wagmi and RainbowKit; the flagged `viem` and `abitype` are copies inside WalletConnect, not ours. The source maps of the built site contain none of them. Adding WalletConnect changes that, so check again then.
 - **WalletConnect (phones, QR code) is not included.** It needs a Reown project ID, its servers in the security policy, and a test that phone wallets accept QMS Testnet.
 
 ## Transfer Passport
-Origin/destination tx, finality time, classical and PQ signatures (verified again in the browser), the QUBO solution of the origin/destination QMS block and its recomputed score. QUBO is informational and does not contribute to bridge security.
+When a transfer arrives its card on the bridge becomes its passport, and `/passport?from=sepolia|qms&tx=<origin transaction>` shows the same for anyone. The browser reads both chains through the public RPCs (no server of ours) and checks again:
+- **Classical:** recovers the signers of the ECDSA checkpoint (Hyperlane's `CheckpointLib` digest) from the delivery's metadata and compares them with `validatorsAndThreshold` of the multisig module.
+- **Post-quantum:** verifies the ML-DSA-44 signatures over the module's own `attestation()` with `@noble/post-quantum` 0.8.0, the library the signers use. The contract keeps only prepared keys (`tr`, NTT(t1), ExpandA(rho)), from which the public key cannot be recovered, so the deployment writes the public keys to `pq-public-keys.json`, the site ships them, `testnet.sh check` compares them with the chain, and the browser uses a key only when SHAKE256(key, 64) equals the `tr` on chain.
+- **Origin:** 8 blocks deep on Sepolia; on QMS, `finalized` as its RPC reports (not a proof).
+- **Accepted:** the Mailbox recorded the delivery and the aggregation module required all 4 of its modules.
+
+It reads the modules as they are now; had the owner replaced them since the delivery, it could not confirm the transfer. A check the network did not answer shows "Incomplete", not "Not verified". Measured: 2 ML-DSA-44 verifications take 7-16 ms and 2 ECDSA recoveries 6-18 ms in Chrome on this Mac; a changed bit in a signature, another message or keys the contract does not hold all fail. The passport code (24 KB gzip with the keys) loads only when a transfer is about to arrive. QUBO data is not shown: it does not add to the bridge's security.
 
 ## Verified foundations
 - QMS is not in the Hyperlane registry: we deploy Hyperlane on the QMS side ourselves. It exists on Sepolia.

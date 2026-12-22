@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c091a">
+  <meta name="color-scheme" content="dark">
+  <meta name="robots" content="noindex">
+  <meta name="description" content="There is no page at this address on Quoridge.">
+  <title>Quoridge: page not found</title>
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/instrument-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/src/style.css">
+  <link rel="stylesheet" href="/src/transition.css">
+  <!-- part: transition -->
+  <script type="module" src="/src/background.js"></script>
+</head>
+<!-- Served for any address that is not part of the site, with the status 404. -->
+<body>
+  <!-- part: symbols -->
+
+  <div class="stage">
+    <div class="background" aria-hidden="true">
+      <canvas id="tiles"></canvas>
+      <canvas id="grid"></canvas>
+      <div class="edges"></div>
+    </div>
+    <header class="navbar">
+      <a class="wordmark" href="/"><img src="/logo.svg" width="35" height="30" alt="">Quoridge</a>
+      <a class="nav-link" href="/docs">Docs</a>
+    </header>
+    <main>
+      <div class="card">
+        <div class="status">
+          <h1>Page not found</h1>
+          <p class="about">There is no page at this address. Everything on Quoridge can be reached from the bridge.</p>
+        </div>
+        <a class="submit" href="/">Open bridge</a>
+      </div>
+    </main>
+  </div>
+
+  <!-- part: strip -->
+</body>
+</html>

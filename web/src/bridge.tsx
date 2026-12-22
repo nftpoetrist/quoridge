@@ -4,15 +4,18 @@
 // nobody takes it for real ETH. QMS is in the asset list but disabled.
 import { useConnectModal } from '@rainbow-me/rainbowkit';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState, type FormEvent } from 'react';
-import { formatUnits, parseUnits } from 'viem';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { createPortal } from 'react-dom';
+import { formatUnits, parseUnits, type Address } from 'viem';
 import { useAccount, useSwitchChain } from 'wagmi';
+import { Arrived } from './arrived.tsx';
 import { useMenu } from './menu.ts';
 import type { Connect } from './navbar.tsx';
 import { addTransfer, useTransfers } from './store.ts';
-import { Status, summary } from './status.tsx';
-import { check, findModules, needsFee, noCoins, other, PAUSED, readBalances, readFee, readRoom, Refusal, send, short, sides, tooMuch } from './transfer.ts';
-import { contracts, type Side } from './wallet.ts';
+import { preloadPassport, Status, summary } from './status.tsx';
+import { check, findModules, needsFee, noCoins, other, PAUSED, readBalances, readFee, readRoom, Refusal, send, sides, tooMuch, withMargin, type Modules, type Transfer } from './transfer.ts';
+import { contracts, type Side } from './chains.ts';
+import { short } from './units.ts';
 
 function explain(error: unknown, fallback: string) {
   // wagmi wraps some wallet errors in its own types, so look for the wallet's code in all causes.
@@ -39,7 +42,7 @@ function useBridgeState(from: Side) {
   // An old value is not shown once a later read failed.
   const fresh = <T,>(query: { isError: boolean; data: T | undefined }) => (query.isError ? undefined : query.data);
   return {
-    modules: modules.data, room: fresh(room), balances: fresh(balances), fee: fresh(fee)?.fee, likelyFee: fresh(fee)?.likely,
+    modules: modules.data, room: fresh(room), balances: fresh(balances), fee: fresh(fee)?.fee, likelyFee: fresh(fee)?.likely, delivery: fresh(fee)?.delivery,
     balanceFailed: balances.isError || !contracts, bridgeFailed: modules.isError || room.isError || !contracts,
     refresh: () => { for (const key of ['modules', 'room', 'balances']) void queries.invalidateQueries({ queryKey: [key] }); },
   };
@@ -50,18 +53,19 @@ export function Bridge({ connect, noWallet }: { connect: Connect; noWallet: bool
   const [shown, setShown] = useState<string>();
   const [from, setFrom] = useState<Side>('sepolia');
   const [text, setText] = useState('');
-  const [busy, setBusy] = useState<'checking' | 'wallet'>();
+  const [busy, setBusy] = useState<'checking' | 'network' | 'wallet'>();
   const [failure, setFailure] = useState('');
   const { address, chainId, status } = useAccount();
   const { openConnectModal } = useConnectModal();
-  const { switchChainAsync, isPending: switching } = useSwitchChain();
-  const { modules, room, balances, fee, likelyFee, balanceFailed, bridgeFailed, refresh } = useBridgeState(from);
+  const { switchChainAsync } = useSwitchChain();
+  const { modules, room, balances, fee, likelyFee, delivery, balanceFailed, bridgeFailed, refresh } = useBridgeState(from);
 
   const source = sides[from];
   const target = sides[other(from)];
   const amount = /\d/.test(text) ? parseUnits(text, 18) : 0n;
-  const wrongNetwork = !!address && chainId !== source.chain.id;
-  const coinsNeeded = fee === undefined ? undefined : fee + (from === 'sepolia' ? amount : 0n);
+  // Both fees are paid in the coin of the sending network.
+  const fees = fee === undefined || delivery === undefined ? undefined : fee + withMargin(delivery);
+  const coinsNeeded = fees === undefined ? undefined : fees + (from === 'sepolia' ? amount : 0n);
 
   // A failure is out of date once anything it was about changes.
   useEffect(() => setFailure(''), [chainId, address, from, text]);
@@ -69,10 +73,32 @@ export function Bridge({ connect, noWallet }: { connect: Connect; noWallet: bool
   const arrived = transfers.filter((t) => t.result).length;
   useEffect(refresh, [arrived]);
 
+  // A transfer seen on its way while this page is open gets a note when it arrives, unless its card is open and in sight.
+  const waiting = useRef(new Set<string>());
+  const [arrival, setArrival] = useState<Transfer>();
+  useEffect(() => {
+    for (const t of transfers) {
+      if (!t.result) { waiting.current.add(t.id); continue; }
+      if (!waiting.current.delete(t.id) || t.result !== 'arrived') continue;
+      preloadPassport();
+      if (shown !== t.id || !cardInSight()) setArrival(t);
+    }
+  }, [transfers]);
+  function view(t: Transfer) {
+    setArrival(undefined);
+    if (!busy && transfers.some((x) => x.id === t.id)) setShown(t.id);
+    document.querySelector('main')?.scrollIntoView({ block: 'start' });
+  }
+  const toast = arrival && createPortal(
+    <Arrived key={arrival.id} text={`${short(BigInt(arrival.amount))} ${sides[other(arrival.from)].symbol} arrived on ${sides[other(arrival.from)].chain.name}`}
+      onView={() => view(arrival)} onClose={() => setArrival(undefined)} />,
+    document.body,
+  );
+
   // The limit is mentioned only when it matters.
   const badAmount = room && amount > room.available ? tooMuch(room, from)
     : balances && amount > balances.token ? `You do not have enough ${source.symbol}`
-    : balances && amount && coinsNeeded !== undefined && balances.coins < coinsNeeded ? needsFee(from, fee!)
+    : balances && amount && coinsNeeded !== undefined && balances.coins < coinsNeeded ? needsFee(from, fees!)
     : balances && amount && !balances.coins ? noCoins(from)
     : '';
   const problem = noWallet ? 'No wallet found. Install one such as MetaMask or Rabby, then reload this page'
@@ -80,26 +106,38 @@ export function Bridge({ connect, noWallet }: { connect: Connect; noWallet: bool
     || (bridgeFailed ? 'The bridge cannot be reached right now. Trying again' : '');
   const note = problem || (amount ? `You receive ${formatUnits(amount, 18)} ${target.symbol}` : `1 ${source.symbol} = 1 ${target.symbol}`);
 
-  async function changeNetwork() {
-    setFailure('');
-    await switchChainAsync({ chainId: source.chain.id })
-      .catch((error) => setFailure(explain(error, 'Your wallet could not switch the network. Try it in the wallet itself')));
+  async function checkNow(account: Address, found: Modules) {
+    setBusy('checking');
+    try {
+      return await check(from, amount, account, found);
+    } catch (error) {
+      setBusy(undefined);
+      refresh();
+      setFailure(error instanceof Refusal ? error.message : 'The transfer could not be checked, so nothing was sent. Try again');
+    }
   }
   async function bridge() {
     if (!address || !modules) return;
     setFailure('');
-    setBusy('checking');
-    let fees: Awaited<ReturnType<typeof check>>;
-    try {
-      fees = await check(from, amount, address, modules);
-    } catch (error) {
-      setBusy(undefined);
-      refresh();
-      return setFailure(error instanceof Refusal ? error.message : 'The transfer could not be checked, so nothing was sent. Try again');
+    let checked = await checkNow(address, modules);
+    if (!checked) return;
+    // The wallet is asked to change networks only here, once the person has pressed Bridge and
+    // everything else is in order, as Uniswap, Across and LI.FI do. Never on loading or reversing.
+    if (chainId !== source.chain.id) {
+      setBusy('network');
+      try {
+        await switchChainAsync({ chainId: source.chain.id });
+      } catch (error) {
+        setBusy(undefined);
+        return setFailure(explain(error, `Your wallet did not switch to ${source.chain.name}, so nothing was sent. Try it in the wallet itself`));
+      }
+      // Answering the wallet can take a while, so everything is read again right before it opens.
+      checked = await checkNow(address, modules);
+      if (!checked) return;
     }
     setBusy('wallet');
     try {
-      const hash = await send(from, amount, address, fees);
+      const hash = await send(from, amount, address, checked);
       addTransfer({ id: hash, hash, from, amount: String(amount), account: address, sentAt: Date.now() });
       setShown(hash);
       setText('');
@@ -112,16 +150,15 @@ export function Bridge({ connect, noWallet }: { connect: Connect; noWallet: bool
   const ready = !!amount && !badAmount && !!room && !room.paused && !!balances && !!modules;
   const action = status === 'reconnecting' ? { label: 'Connecting' }
     : !address ? { label: 'Connect wallet', run: () => connect(openConnectModal) }
-    : switching ? { label: 'Check your wallet' }
     : busy === 'checking' ? { label: 'Checking' }
+    : busy === 'network' ? { label: `Switch to ${source.chain.name} in your wallet` }
     : busy === 'wallet' ? { label: 'Confirm in your wallet' }
-    : wrongNetwork ? { label: `Switch to ${source.chain.name}`, run: changeNetwork }
     : !amount ? { label: 'Enter an amount' }
     : { label: 'Bridge', run: ready ? bridge : undefined };
 
-  // Keeps twice the fee, because the wallet may choose a higher one than we propose.
+  // Keeps twice the network fee, because the wallet may choose a higher one than we propose, and the delivery fee.
   const max = !balances || !room ? 0n : (() => {
-    const left = from === 'qms' ? balances.token : fee === undefined ? 0n : balances.coins - 2n * fee;
+    const left = from === 'qms' ? balances.token : fees === undefined ? 0n : balances.coins - fee! - fees;
     const most = left < room.available ? left : room.available;
     return from === 'qms' || most <= 0n ? most : most - (most % 10n ** 12n); // six decimals are enough here
   })();
@@ -137,10 +174,10 @@ export function Bridge({ connect, noWallet }: { connect: Connect; noWallet: bool
   }
 
   const open = transfers.find((t) => t.id === shown);
-  if (open) return <Status transfer={open} close={() => setShown(undefined)} />;
+  if (open) return <>{toast}<Status key={open.id} transfer={open} close={() => setShown(undefined)} /></>;
 
   return (
-    <form className="card" data-direction={from === 'sepolia' ? 'out' : 'back'} onSubmit={submit}>
+    <>{toast}<form className="card" data-direction={from === 'sepolia' ? 'out' : 'back'} onSubmit={submit}>
       <h1 className="visually-hidden">Bridge</h1>
 
       <div className="route">
@@ -179,6 +216,7 @@ export function Bridge({ connect, noWallet }: { connect: Connect; noWallet: bool
       {ready && likelyFee !== undefined && (
         <dl className="facts">
           <div><dt>Network fee</dt><dd>{`about ${short(likelyFee)}`.replace('about <', '<')} {source.chain.nativeCurrency.symbol}</dd></div>
+          {!!delivery && <div><dt>Delivery fee</dt><dd>{short(delivery)} {source.chain.nativeCurrency.symbol}</dd></div>}
           <div><dt>Time</dt><dd>about 2 minutes</dd></div>
         </dl>
       )}
@@ -195,8 +233,16 @@ export function Bridge({ connect, noWallet }: { connect: Connect; noWallet: bool
           ))}
         </ul>
       )}
-    </form>
+    </form></>
   );
+}
+
+/** Whether enough of the bridge card is on screen to see a change in it. */
+function cardInSight() {
+  const card = document.querySelector('main .card');
+  if (!card || document.hidden) return !!card;
+  const { top, bottom } = card.getBoundingClientRect();
+  return Math.min(bottom, innerHeight) - Math.max(top, 0) > 160;
 }
 
 const Icon = ({ id }: { id: string }) => <svg className="icon" aria-hidden="true"><use href={`#${id}`} /></svg>;

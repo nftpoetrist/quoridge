@@ -31,7 +31,8 @@ let pointer = null;
 let frame = 0;
 let lastTime = 0;
 let farthest = 0;
-let opening = fromDocs ? OPENING_MS : 0;
+// The passport has its own movement, so the opening is skipped there.
+let opening = fromDocs || document.body.classList.contains("passport-page") ? OPENING_MS : 0;
 
 function layout() {
   ({ width, height } = stage.getBoundingClientRect());

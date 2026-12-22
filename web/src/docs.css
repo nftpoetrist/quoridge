@@ -2,8 +2,6 @@
 .docs { --line: rgb(255 255 255 / 0.09); --soft: #bcb9d6; --link: #a794ff; --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 .docs .navbar { position: relative; top: auto; margin-top: 20px; }
 .docs .wordmark { gap: 11px; font-size: 20px; } /* there is room for the name at any width */
-.docs .connect { display: flex; align-items: center; text-decoration: none; }
-.docs .connect:hover { background: color-mix(in oklab, var(--qms), #fff 10%); }
 
 .docs-layout { display: grid; grid-template-columns: 200px minmax(0, 720px); justify-content: space-between; width: min(1120px, 100% - 40px); margin: 0 auto; }
 .docs-layout::after { content: ""; } /* keeps the text in the middle of what is left of the row */

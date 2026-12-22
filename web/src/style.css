@@ -44,10 +44,11 @@ html { scroll-padding-bottom: calc(var(--strip) + 12px); }
 body { padding-bottom: var(--strip); }
 .strip { position: fixed; z-index: 4; right: 0; bottom: 0; left: 0; border-top: 1px solid rgb(255 255 255 / 0.09); background: rgb(17 13 35 / 0.86); backdrop-filter: blur(14px); }
 .strip nav { display: flex; align-items: center; gap: 26px; width: min(1120px, 100% - 40px); height: calc(var(--strip) - 1px); margin: 0 auto; color: var(--muted); font-size: 14px; line-height: 1; }
-.strip nav > span { margin-right: auto; }
+.strip-name { display: flex; align-items: center; gap: 8px; padding-right: 26px; border-right: 1px solid rgb(255 255 255 / 0.14); color: #fff; font-weight: 600; white-space: nowrap; }
 .strip a { white-space: nowrap; display: flex; align-items: center; gap: 8px; height: 100%; color: #cfcce6; font-weight: 500; text-decoration: none; transition: color 0.15s; }
 .strip a:hover { color: #fff; }
 .strip svg { width: 18px; height: 18px; }
+.strip .line { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .strip .x { width: 14px; height: 14px; fill: #fff; }
 .strip .discord { fill: #5865f2; }
 
@@ -101,6 +102,9 @@ body { padding-bottom: var(--strip); }
 .nav-link, .connect.account, .connect.account:hover { background: rgb(255 255 255 / 0.08); color: var(--text); font-variant-numeric: tabular-nums; }
 .nav-link:hover, .connect.account:hover { background: rgb(255 255 255 / 0.13); }
 .connect:disabled { background: rgb(255 255 255 / 0.08); color: #c3bfdc; cursor: not-allowed; }
+/* Links that look like these buttons, on the pages without a wallet. */
+a:is(.connect, .submit) { display: flex; align-items: center; justify-content: center; text-decoration: none; }
+a:is(.connect, .submit):hover { background: color-mix(in oklab, var(--qms), #fff 10%); }
 
 .nav-link .chevron { margin: 1px -3px 0 7px; stroke-width: 1.6; }
 .nav-link[aria-expanded="true"] { background: rgb(255 255 255 / 0.13); }
@@ -313,6 +317,27 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
 .submit.quiet { margin-top: 8px; background: none; color: var(--muted); padding: 10px; font-size: 15px; }
 .submit.quiet:hover:enabled { background: rgb(255 255 255 / 0.05); color: var(--text); }
 
+/* The round mark of a check, used by the transfer passport and the note below. */
+.pp-mark { width: 20px; height: 20px; margin-top: 1px; overflow: visible; }
+.pp-mark .pp-ring { fill: transparent; stroke: #5d5685; stroke-width: 1.5; transition: fill 0.3s, stroke 0.3s; }
+.pp-mark .pp-tick { fill: none; stroke: #fff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 14; stroke-dashoffset: 14; }
+.pp-mark.checking .pp-ring { stroke: var(--qms); stroke-dasharray: 13 39; transform-origin: 50% 50%; animation: pp-spin 0.9s linear infinite; }
+.pp-mark.ok .pp-ring { fill: var(--qms); stroke: var(--qms); }
+.pp-mark.ok .pp-tick { animation: pp-draw 0.35s ease-out 0.1s forwards; }
+.pp-mark.bad .pp-ring { fill: var(--warning); stroke: var(--warning); }
+.pp-mark.bad .pp-tick { stroke: #1e1938; stroke-dashoffset: 0; }
+@keyframes pp-spin { to { transform: rotate(360deg); } }
+@keyframes pp-draw { to { stroke-dashoffset: 0; } }
+
+/* The note when a transfer arrives while its card is out of sight: once in, then still. */
+.pp-toast { position: fixed; z-index: 5; right: 20px; bottom: calc(var(--strip) + 16px); display: grid; grid-template-columns: 20px minmax(0, 1fr) auto auto; gap: 12px; align-items: center; width: min(380px, 100% - 40px); padding: 14px 12px 14px 16px; border: 1px solid rgb(255 255 255 / 0.09); border-radius: 18px; background: rgb(30 25 56 / 0.94); backdrop-filter: blur(14px); box-shadow: 0 16px 40px rgb(4 2 12 / 0.6); animation: pp-toast-in 0.4s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.pp-toast strong { display: block; font-size: 14.5px; font-weight: 600; }
+.pp-toast span { display: block; color: var(--muted); font-size: 13px; }
+.pp-toast .text-button { margin: 0; font-size: 14px; }
+.pp-toast .pp-close { width: 26px; height: 26px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 18px; line-height: 1; cursor: pointer; }
+.pp-toast .pp-close:hover { background: rgb(255 255 255 / 0.07); color: var(--text); }
+@keyframes pp-toast-in { from { opacity: 0; transform: translateY(12px); } }
+
 /* About: below the bridge, where the page turns into a lighter tone of the same violet. */
 /* The height keeps its place until React fills it, so that a link to #about can scroll there. */
 #about { min-height: 100svh; background: linear-gradient(var(--bg), #181233 280px); }
@@ -446,9 +471,11 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
   .connect, .nav-link { height: 42px; padding: 0 14px; border-radius: 12px; font-size: 14px; }
   .connect span { display: none; }
   .strip nav { gap: 20px; }
+  .strip-name { padding-right: 20px; }
 }
 @media (max-width: 530px) {
   .navbar .wordmark { gap: 0; font-size: 0; } /* only the logo fits */
+  .strip-name { gap: 0; font-size: 0; } /* the nav's label still names it */
 }
 @media (max-width: 430px) {
   .about-link { display: none; } /* About is right below the bridge */
@@ -489,4 +516,6 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
 }
 @media (prefers-reduced-motion: reduce) {
   .amount, .reverse, .reverse svg, .pick::after, .chevron { transition: none; }
+  .pp-toast, .pp-mark .pp-ring, .pp-mark .pp-tick { animation: none !important; }
+  .pp-mark.ok .pp-tick { stroke-dashoffset: 0; }
 }

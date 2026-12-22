@@ -1,24 +1,38 @@
 // Sends real transfers through the built site on local copies (forks) of both networks, against
 // the deployed contracts. Nothing reaches the real networks and the live services are not needed:
-// this file stands in for the relayer and skips the signatures, which attester/test covers.
+// this file stands in for the signers and the relayer, signing with the local keys of the bridge,
+// so that the transfer passport checks real signatures.
+// If the delivery fee is not on the real networks yet, it is put on the forks first, the way the
+// deployment does it.
 // Run: npm run build && node test/transfer.ts [folder for screenshots]
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { chromium, type Page } from 'playwright-core';
-import { createPublicClient, erc20Abi, http, pad, parseAbi, parseEther, parseEventLogs, toHex, type Address, type Hash, type Hex } from 'viem';
-import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
+import { ml_dsa44 } from '@noble/post-quantum/ml-dsa.js';
+import {
+  bytesToHex, concatHex, createPublicClient, encodeAbiParameters, encodeFunctionData, encodePacked, erc20Abi, formatEther, hexToBytes, http, keccak256, numberToHex, pad,
+  parseAbi, parseEther, parseEventLogs, size, toHex, type Address, type Hash, type Hex,
+} from 'viem';
+import { generatePrivateKey, privateKeyToAccount, privateKeyToAddress } from 'viem/accounts';
 import { dispatchAbi, parseMessage } from '../../attester/src/message.ts';
-import { chains, coreAddress, readDeployment } from '../../attester/src/testnet.ts';
+import { installFees, sender } from '../../attester/src/fees.ts';
+import { pqKeyFromSeed, readSecretFile } from '../../attester/src/keys.ts';
+import { chains, coreAddress, dir, feeChain, keyFile, other, readDeployment } from '../../attester/src/testnet.ts';
 import { installWallet } from './fake-wallet.ts';
 
 const shots = process.argv[2];
 const PORT = 4191;
-const routers = readDeployment().bridges.find((b) => b.id === 'ETH')!.routers;
+const deployment = readDeployment();
+const routers = deployment.bridges.find((b) => b.id === 'ETH')!.routers;
 const abi = parseAbi([
   'function interchainSecurityModule() view returns (address)', 'function modulesAndThreshold(bytes) view returns (address[], uint8)',
   'function paused() view returns (bool)', 'function owner() view returns (address)', 'function pause()', 'function unpause()',
   'function process(bytes,bytes) payable',
+  'function moduleType() view returns (uint8)', 'function validatorsAndThreshold(bytes) view returns (address[], uint8)',
+  'function attestation(uint32, bytes32) view returns (bytes)', 'function latestCheckpoint() view returns (bytes32, uint32)',
+  'function quoteTransferRemote(uint32, bytes32, uint256) view returns ((address token, uint256 amount)[])',
 ]);
 const children: ChildProcess[] = [];
 const net = (name: 'sepolia' | 'qmstestnet', port: number, rules: string, id: number) => {
@@ -27,11 +41,22 @@ const net = (name: 'sepolia' | 'qmstestnet', port: number, rules: string, id: nu
     '--block-time', '1', '--slots-in-an-epoch', '1', '--auto-impersonate', '--silent'], { stdio: 'inherit' }));
   const client = createPublicClient({ transport: http(url, { retryCount: 60, retryDelay: 300 }), pollingInterval: 200 });
   const rpc = (method: string, ...params: unknown[]): Promise<any> => client.request({ method, params } as any);
-  return { url, client, rpc, router: routers[name], mailbox: coreAddress(name, 'mailbox'), id: toHex(id) };
+  return { name, url, client, rpc, router: routers[name], mailbox: coreAddress(name, 'mailbox'), hook: coreAddress(name, 'merkleTreeHook'), id: toHex(id) };
 };
 const sepolia = net('sepolia', 8561, 'amsterdam', 11155111);
 const qms = net('qmstestnet', 8562, 'osaka', 19480);
 type Net = typeof sepolia;
+/** The delivery fee the router asks right now. */
+async function deliveryFee(from: Net, to: Net, account: Address) {
+  const [quote] = await from.client.readContract({ address: from.router, abi, functionName: 'quoteTransferRemote', args: [Number(to.id), pad(account), 1n] });
+  return quote!.amount;
+}
+/** What a transaction cost its sender: the balance just before its block and right after it. */
+async function spent(n: Net, hash: Hash, account: Address) {
+  const { blockNumber } = await n.client.waitForTransactionReceipt({ hash });
+  const [before, after] = await Promise.all([blockNumber - 1n, blockNumber].map((block) => n.client.getBalance({ address: account, blockNumber: block })));
+  return before! - after!;
+}
 const byId = (id: string) => (id === sepolia.id ? sepolia : qms);
 const coins = (n: Net, address: Address) => n.client.getBalance({ address });
 const qeth = (address: Address) => qms.client.readContract({ address: qms.router, abi: erc20Abi, functionName: 'balanceOf', args: [address] });
@@ -42,20 +67,43 @@ async function person(sepoliaEth = '10', qmsCoins = '1') {
   return address;
 }
 
-/** Does the relayer's job. The security module answers "yes" for the moment of the delivery. */
+/** Does the work of two signers of each kind and of the relayer, with the bridge's own keys, as they do it live. */
 async function deliver(origin: Net, destination: Net, hash: Hash) {
   const receipt = await origin.client.waitForTransactionReceipt({ hash });
-  const [log] = parseEventLogs({ abi: dispatchAbi, logs: receipt.logs });
-  const module = await destination.client.readContract({ address: destination.router, abi, functionName: 'interchainSecurityModule' });
-  const code = await destination.client.getCode({ address: module });
+  const [log] = parseEventLogs({ abi: dispatchAbi, logs: receipt.logs }).filter((l) => l.address.toLowerCase() === origin.mailbox.toLowerCase());
+  const message = log!.args.message;
+  const { id, origin: originDomain, destination: destinationDomain } = parseMessage(message);
+  const ism = await destination.client.readContract({ address: destination.router, abi, functionName: 'interchainSecurityModule' });
+  const [modules] = await destination.client.readContract({ address: ism, abi, functionName: 'modulesAndThreshold', args: [message] });
+  const parts: Hex[] = [];
+  for (const module of modules) {
+    const type = await destination.client.readContract({ address: module, abi, functionName: 'moduleType' });
+    if (type === 5) { // Hyperlane's message-id multisig: a checkpoint of the origin's Merkle tree that holds the message
+      const [validators] = await destination.client.readContract({ address: module, abi, functionName: 'validatorsAndThreshold', args: [message] });
+      const [root, index] = await origin.client.readContract({ address: origin.hook, abi, functionName: 'latestCheckpoint', blockNumber: receipt.blockNumber });
+      const hook = pad(origin.hook);
+      const domainHash = keccak256(encodePacked(['uint32', 'bytes32', 'string'], [originDomain, hook, 'HYPERLANE']));
+      const digest = keccak256(encodePacked(['bytes32', 'bytes32', 'uint32', 'bytes32'], [domainHash, root, index, id]));
+      const signers = [0, 1].map((i) => privateKeyToAccount(readSecretFile(keyFile('ecdsa', origin.name, i))));
+      const order = (a: Address) => validators.findIndex((v) => v.toLowerCase() === a.toLowerCase());
+      assert.ok(signers.every((a) => order(a.address) >= 0), 'the local ECDSA keys are not the validators of this route');
+      signers.sort((a, b) => order(a.address) - order(b.address));
+      parts.push(concatHex([hook, root, numberToHex(index, { size: 4 }), ...await Promise.all(signers.map((a) => a.signMessage({ message: { raw: digest } })))]));
+    } else if (type === 7) { // our post-quantum module: ML-DSA-44 over the attestation it defines
+      const signed = hexToBytes(await destination.client.readContract({ address: module, abi, functionName: 'attestation', args: [destinationDomain, id] }));
+      const signatures = [0, 1].map((i) => bytesToHex(ml_dsa44.sign(signed, pqKeyFromSeed(hexToBytes(readSecretFile(keyFile('pq', origin.name, i)))).secretKey)));
+      parts.push(encodeAbiParameters([{ type: 'uint256[]' }, { type: 'bytes[]' }], [[0n, 1n], signatures]));
+    } else parts.push('0x'); // the pause and the daily limit need no data, but must be asked
+  }
+  // Hyperlane's aggregation metadata: a start and an end offset for each module, then the parts.
+  let at = modules.length * 8;
+  const ranges = parts.map((part) => { const range = concatHex([numberToHex(at, { size: 4 }), numberToHex(at + size(part), { size: 4 })]); at += size(part); return range; });
   const relayer = await person();
-  await destination.rpc('anvil_setCode', module, '0x600160005260206000f3');
-  const { request } = await destination.client.simulateContract({ account: relayer, address: destination.mailbox, abi, functionName: 'process', args: ['0x', log!.args.message] });
-  const { encodeFunctionData } = await import('viem');
-  const sent = await destination.rpc('eth_sendTransaction', { from: relayer, to: request.address, data: encodeFunctionData(request), gas: toHex(2_000_000) }) as Hash;
-  assert.equal((await destination.client.waitForTransactionReceipt({ hash: sent })).status, 'success');
-  await destination.rpc('anvil_setCode', module, code);
-  return parseMessage(log!.args.message).id;
+  const sent = await destination.rpc('eth_sendTransaction', {
+    from: relayer, to: destination.mailbox, data: encodeFunctionData({ abi, functionName: 'process', args: [concatHex([...ranges, ...parts]), message] }), gas: toHex(10_000_000),
+  }) as Hash;
+  assert.equal((await destination.client.waitForTransactionReceipt({ hash: sent })).status, 'success', 'the delivery was rejected');
+  return id;
 }
 
 const server = spawn(process.execPath, ['serve.ts'], { cwd: new URL('..', import.meta.url), env: { ...process.env, PORT: String(PORT) }, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -103,19 +151,45 @@ async function test(name: string, account: Address, run: (visit: Visit) => Promi
   await context.close();
 }
 const see = (page: Page, text: string) => page.locator('main').getByText(text).first().waitFor();
+/** The card has turned into the transfer's passport, and every check passed in the browser. */
+async function verified(page: Page) {
+  await see(page, 'Transfer passport');
+  await page.locator('.pp-seal', { hasText: 'Verified in your browser' }).waitFor({ timeout: 40_000 });
+  assert.equal(await page.locator('.pp-checks li.ok').count(), 4, `checks: ${await page.locator('.pp-checks').innerText()}`);
+  assert.equal(await page.locator('.pp-checks a').count(), 2, 'no links to the two transactions');
+  assert.equal(await page.locator('.pp-badge').innerText(), 'Verified');
+  assert.match(await page.locator('.pp-when').innerText(), /^Arrived on (Sepolia|QMS Testnet)( in \d+( min \d+)? s)? · \d+ \w+ 20\d\d, \d\d:\d\d$/);
+  const shown = text(await page.locator('.passport').innerText());
+  for (const line of ['2 of 3 ECDSA signers, 2 needed', '2 of 3 ML-DSA-44 signers, 2 needed', 'It required all 4 of its checks and recorded the delivery']) assert.ok(shown.includes(line), `missing "${line}" in ${shown}`);
+}
 const press = (page: Page, text: string) => page.locator('.submit', { hasText: text }).click();
 const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: `${shots}/${name}.png` }); };
 const amount = (page: Page, value: string) => page.fill('#amount', value);
 const reverse = (page: Page) => page.getByRole('button', { name: 'Reverse direction' }).click();
 const mine = async (on: boolean) => { await sepolia.rpc('evm_setIntervalMining', on ? 1 : 0); };
 async function givenQeth(to: Address, value: string) { // out of nothing, only on the fork
-  await qms.rpc('eth_sendTransaction', { from: holder, to: qms.router, data: (await import('viem')).encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [to, parseEther(value)] }) });
+  await qms.rpc('eth_sendTransaction', { from: holder, to: qms.router, data: encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [to, parseEther(value)] }) });
 }
 let holder: Address;
+let arrivedThere = "0x" as Hash, waitingThere = "0x" as Hash;
+const text = (value: string) => value.replace(/\s+/g, ' ').trim();
 
 const begin = Date.now();
 try {
   await Promise.all([sepolia.client.getBlockNumber(), qms.client.getBlockNumber()]);
+  if (!deployment.fees) {
+    const owner = deployment.deployer;
+    const forks = { sepolia, qmstestnet: qms };
+    for (const n of ['sepolia', 'qmstestnet'] as const) {
+      await forks[n].rpc('anvil_setBalance', owner, toHex(parseEther('10')));
+      await installFees({
+        chain: { ...feeChain(n), rpcUrls: [forks[n].url] }, remote: { ...feeChain(other(n)), rpcUrls: [forks[other(n)].url] },
+        s: sender(forks[n].url, owner), owner, keeper: owner, relayer: owner, routers: deployment.bridges.map((b) => b.routers[n]),
+        recorded: {}, save: () => {}, log: () => {},
+      });
+    }
+    console.log('The delivery fee is not live yet; put it on the forks');
+  }
 
   const a = await person();
   await test('there and back, with a reload on the way', a, async ({ page, sent }) => {
@@ -123,17 +197,24 @@ try {
     await amount(page, '1.5');
     await see(page, 'You receive 1.5 qETH');
     await see(page, 'Network fee');
+    await see(page, 'Delivery fee');
     await shot(page, 'form');
     const facts = await page.locator('.facts').innerText();
+    const fee = await deliveryFee(sepolia, qms, a);
+    assert.ok(fee > 0n, 'no delivery fee');
+    // Shown cut to five decimals, never more than it is.
+    const shownFee = /Delivery fee\s*([\d.]+) SepoliaETH/.exec(facts)?.[1];
+    assert.equal(shownFee, formatEther(fee).replace(/(\.\d{0,5})\d*$/, '$1').replace(/\.?0+$/, ''), `delivery fee on screen: ${facts}`);
     const vault = await coins(sepolia, sepolia.router);
     await press(page, 'Bridge');
     await see(page, 'Transfer on its way');
     const tx = await sepolia.client.getTransaction({ hash: sent[0]! });
     assert.equal(tx.to?.toLowerCase(), sepolia.router.toLowerCase());
-    assert.equal(tx.value, parseEther('1.5'));
+    assert.equal(tx.value, parseEther('1.5') + fee + fee / 10n, 'the amount, the delivery fee and 10% of it in case the price rises');
     assert.ok(tx.gas > 450_000n, `the gas limit ${tx.gas} is too small for a message that opens a new Merkle branch`);
     const shown = /(?:about |<)([\d.]+) SepoliaETH/.exec(facts)?.[1];
     const paid = await sepolia.client.waitForTransactionReceipt({ hash: sent[0]! });
+    assert.equal(await spent(sepolia, sent[0]!, a), parseEther('1.5') + fee + paid.gasUsed * paid.effectiveGasPrice, 'the extra 10% did not come back');
     const cost = Number(paid.gasUsed * paid.effectiveGasPrice) / 1e18;
     // It may be less: the base fee falls in the empty blocks of a fork.
     assert.ok(cost < Number(shown) * 1.5, `paid ${cost}, but ${shown} was on screen`);
@@ -146,8 +227,10 @@ try {
     await see(page, 'Signing and delivering');
     await shot(page, 'delivering');
     await deliver(sepolia, qms, sent[0]!);
-    await see(page, 'Transfer complete');
-    assert.equal(await page.locator('.steps a').count(), 2, 'no link to the delivery');
+    await verified(page);
+    assert.ok(text(await page.locator('.passport').innerText()).includes('1.5 qETH'), 'the amount is not on the passport');
+    assert.equal(await page.locator('.pp-toast').count(), 0, 'a note for a card that is in sight');
+    arrivedThere = sent[0]!;
     assert.equal(await qeth(a), parseEther('1.5'));
     assert.equal(await coins(sepolia, sepolia.router) - vault, parseEther('1.5'));
     await shot(page, 'arrived');
@@ -158,16 +241,36 @@ try {
 
     await press(page, 'New transfer');
     assert.equal(await page.locator('.transfers').count(), 0, 'a finished transfer stays in the list');
+    // The wallet goes back to Sepolia, so Bridge has to ask it for QMS Testnet before sending.
+    await page.evaluate((id) => { const f = (window as any).fake; f.state.chain = id; f.save(); f.emit('chainChanged', id); }, sepolia.id);
     await reverse(page);
     await see(page, 'Balance 1.5');
     await page.getByRole('button', { name: 'Max' }).click();
     assert.equal(await page.inputValue('#amount'), '1.5');
     await amount(page, '0.4');
+    await see(page, 'Delivery fee');
     const before = await coins(sepolia, a);
+    const feeBack = await deliveryFee(qms, sepolia, a);
     await press(page, 'Bridge');
     await see(page, 'Signing and delivering');
+    // Away from the card, the arrival is told in a note.
+    await page.evaluate(() => document.getElementById('about')!.scrollIntoView());
+    await page.waitForFunction(() => document.querySelector('main .card')!.getBoundingClientRect().bottom < 0);
+    const asked = await page.evaluate(() => (window as any).fake.state.calls.map((call: any) => call.method + (call.method === 'wallet_switchEthereumChain' ? call.params[0].chainId : '')));
+    assert.ok(asked.lastIndexOf(`wallet_switchEthereumChain${qms.id}`) < asked.lastIndexOf('eth_sendTransaction') && asked.includes(`wallet_switchEthereumChain${qms.id}`), `asked in this order: ${asked}`);
+    const back = await qms.client.waitForTransactionReceipt({ hash: sent[1]! });
+    assert.equal(await spent(qms, sent[1]!, a), feeBack + back.gasUsed * back.effectiveGasPrice, 'paid in QMS: the delivery fee and the network fee');
     await deliver(qms, sepolia, sent[1]!);
-    await see(page, 'Transfer complete');
+    const note = page.locator('.pp-toast');
+    await note.waitFor();
+    assert.equal(text(await note.innerText()), '0.4 SepoliaETH arrived on Sepolia Its transfer passport is ready View ×');
+    await shot(page, 'note');
+    await note.getByRole('button', { name: 'View' }).click();
+    await page.waitForFunction(() => { const r = document.querySelector('main .card')!.getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight / 2; });
+    assert.equal(await note.count(), 0);
+    await verified(page);
+    assert.ok(text(await page.locator('.passport').innerText()).includes('0.4 SepoliaETH Arrived on Sepolia'), 'the amount received is not on the passport');
+    await shot(page, 'passport');
     assert.equal(await coins(sepolia, a) - before, parseEther('0.4'));
     assert.equal(await qeth(a), parseEther('1.1'));
   });
@@ -205,7 +308,6 @@ try {
     test('qETH without QMS for the fee is explained', poor, async ({ page }) => {
       await reverse(page);
       await see(page, 'Balance 0.1');
-      await press(page, 'Switch to QMS Testnet');
       await amount(page, '0.05');
       await see(page, 'You need some QMS on QMS Testnet');
       assert.ok(await page.locator('.submit').isDisabled());
@@ -216,10 +318,11 @@ try {
       await see(page, 'Smart contract wallets cannot use the bridge yet');
       assert.equal(sent.length, 0);
     }),
-    test('an ordinary account with EIP-7702 is accepted', delegated, async ({ page }) => {
+    test('an ordinary account with EIP-7702 is accepted', delegated, async ({ page, sent }) => {
       await amount(page, '0.1');
       await press(page, 'Bridge');
       await see(page, 'Sent on Sepolia');
+      waitingThere = sent[0]!;
     }),
     test('a transaction that fails on chain is reported', broke, async ({ page, change }) => {
       change((tx) => ({ ...tx, gas: toHex(60_000) }));
@@ -235,6 +338,73 @@ try {
       assert.ok(await page.locator('.submit').isDisabled());
     }),
   ]);
+
+  await test('a passport link checks the transfer for anyone, and wrong links are explained', a, async ({ page }) => {
+    const open = async (query: string) => { await page.goto(`http://localhost:${PORT}/passport${query}`); };
+    await open(`?from=sepolia&tx=${arrivedThere}`);
+    await verified(page);
+    assert.ok(text(await page.locator('.passport').innerText()).includes('1.5 qETH'));
+    await open(`?from=sepolia&tx=0x${'0'.repeat(64)}`);
+    await see(page, 'No transaction with this hash on Sepolia');
+    await page.getByRole('button', { name: 'Try again' }).waitFor();
+    await open(`?from=qms&tx=${arrivedThere}`);
+    await see(page, 'No transaction with this hash on QMS Testnet');
+    await open('?from=sepolia');
+    await see(page, 'This passport link is not complete');
+    await open('');
+    await see(page, 'Open a transfer from the bridge');
+    const plain = await sepolia.rpc('eth_sendTransaction', { from: a, to: a, value: '0x1' }) as Hash;
+    await sepolia.client.waitForTransactionReceipt({ hash: plain });
+    await open(`?from=sepolia&tx=${plain}`);
+    await see(page, 'No transfer of the bridge was sent in this transaction on Sepolia');
+    await open(`?from=sepolia&tx=${waitingThere}`);
+    await see(page, 'This transfer has not arrived on QMS Testnet yet');
+  });
+
+  await test('an open passport does not start again when the list changes, also on a slow connection', a, async ({ page }) => {
+    await page.route(/\/assets\/passport-.*\.js$/, async (route) => { await new Promise((r) => setTimeout(r, 1500)); await route.continue(); });
+    await page.evaluate(([tx, account]) => localStorage.setItem('quoridge.transfers', JSON.stringify([{ id: tx, hash: tx, from: 'sepolia', amount: '1500000000000000000', account, sentAt: Date.now() - 60_000, result: 'arrived' }])), [arrivedThere, a]);
+    await page.reload();
+    await page.locator('.transfers button', { hasText: 'Arrived' }).click();
+    await verified(page);
+    await page.evaluate(() => { (document.querySelector('.pp-seal') as HTMLElement).dataset.first = '1'; });
+    await page.evaluate(() => {
+      const list = JSON.parse(localStorage.getItem('quoridge.transfers')!);
+      list.push({ ...list[0], id: `0x${'1'.repeat(64)}`, hash: `0x${'1'.repeat(64)}`, result: 'failed' });
+      localStorage.setItem('quoridge.transfers', JSON.stringify(list));
+      dispatchEvent(new StorageEvent('storage', { key: 'quoridge.transfers' }));
+    });
+    await page.waitForTimeout(3000);
+    assert.equal(await page.evaluate(() => (document.querySelector('.pp-seal') as HTMLElement | null)?.dataset.first), '1', 'the passport started its checks again');
+  });
+
+  // The passport's own checks, run here against the forks, with the delivery changed in ways an attacker or a broken RPC could.
+  count++;
+  try {
+    const keys = JSON.parse(readFileSync(`${dir}/pq-public-keys.json`, 'utf8'));
+    Object.assign(globalThis, {
+      __BRIDGE__: { rpcUrls: { sepolia: [sepolia.url], qms: [qms.url] }, contracts: { sepolia: { router: sepolia.router, mailbox: sepolia.mailbox }, qms: { router: qms.router, mailbox: qms.mailbox } }, confirmations: chains.sepolia.finality },
+      __PQ_KEYS__: { sepolia: keys.sepolia, qms: keys.qmstestnet },
+    });
+    const P = await import('../src/passport.ts');
+    const d = await P.findDelivery('sepolia', arrivedThere);
+    const results = async (x: typeof d) => Promise.all([P.checkEcdsa, P.checkMlDsa, P.checkOrigin, P.checkAccepted].map((check) => check(x).then((r) => r.ok)));
+    const flip = (h: Hex, at: number) => { const b = Buffer.from(h.slice(2), 'hex'); b[at]! ^= 1; return bytesToHex(b); };
+    const changed = (type: number, change: (m: Hex) => Hex) => ({ ...d, modules: d.modules.map((m) => (m.type === type ? { ...m, metadata: change(m.metadata) } : m)) });
+    assert.deepEqual(await results(d), [true, true, true, true], 'the real delivery');
+    assert.deepEqual(await results(changed(5, (m) => flip(m, 78))), [false, true, true, true], 'one ECDSA signature changed');
+    assert.deepEqual(await results(changed(7, (m) => flip(m, size(m) - 200))), [true, false, true, true], 'one ML-DSA-44 signature changed');
+    assert.deepEqual(await results({ ...d, id: flip(d.id, 5) }), [false, false, true, false], 'another message');
+    assert.deepEqual(await results({ ...d, needed: 3 }), [true, true, true, false], 'a module that was not required');
+    assert.equal((await P.checkOrigin({ ...d, origin: { ...d.origin, block: d.origin.block + 10_000n } })).detail, '0 blocks deep now; the signers wait for 8');
+    (globalThis as any).__PQ_KEYS__.sepolia = [keys.sepolia[1], keys.sepolia[0], keys.sepolia[2]];
+    assert.equal((await P.checkMlDsa(d)).ok, false, 'keys the contract does not hold');
+    await assert.rejects(P.findDelivery('sepolia', `0x${'0'.repeat(64)}`), (e) => e instanceof P.Explained && e.message === 'No transaction with this hash on Sepolia');
+    console.log('ok    the checks reject changed signatures, other keys and a message that was not delivered');
+  } catch (error) {
+    failed++;
+    console.log(`FAIL  the checks reject changed signatures, other keys and a message that was not delivered\n      ${String(error).split('\n').slice(0, 8).join('\n      ')}`);
+  }
 
   // Transactions wait while no blocks are made, as on a busy network.
   let held = 2;

@@ -6,21 +6,31 @@ import { coreAddress, readState } from '../attester/src/testnet.ts';
 
 const part = (name: string) => readFileSync(new URL(`parts/${name}.html`, import.meta.url), 'utf8').trim();
 
+/** True once every router charges the delivery fee. The docs describe it only from then on. */
+function feesLive(): boolean {
+  const { fees, unpaid } = readState();
+  return !!(unpaid && fees?.sepolia?.igp && fees.qmstestnet?.igp);
+}
+
 /** Two tables, one per network, or a sentence when the bridge was not deployed from this computer. */
 function contracts(): string {
-  const { bridges, routes } = readState();
+  const { bridges, routes, fees } = readState();
   const eth = bridges.ETH?.routers;
   if (!eth || !routes.sepolia || !routes.qmstestnet) return '<p>This copy of the site was built without a deployment.</p>';
+  // Listed once every router charges the delivery fee.
+  const paymaster = (n: 'sepolia' | 'qmstestnet') => (feesLive() ? [['Gas paymaster', fees![n]!.igp!]] as const : []);
   const networks = [
     { name: 'Sepolia', explorer: 'https://sepolia.etherscan.io', list: [
       ['SepoliaETH vault', eth.sepolia], ['Mailbox', coreAddress('sepolia', 'mailbox')],
       ['QuoridgePqIsm', routes.qmstestnet.ism], // a module checks what comes from the other chain
+      ...paymaster('sepolia'),
     ] },
     { name: 'QMS Testnet', explorer: 'https://testnet.qmsscan.io', list: [
       ['qETH token', eth.qmstestnet], ['Mailbox', coreAddress('qmstestnet', 'mailbox')],
       ['QuoridgePqIsm', routes.sepolia.ism],
+      ...paymaster('qmstestnet'),
     ] },
-  ] as const;
+  ];
   return networks.map(({ name, explorer, list }) => `<h3>${name}</h3>
 <dl class="facts-list addresses">
 ${list.map(([label, raw]) => {
@@ -37,7 +47,10 @@ export const pages: Plugin = {
     handler: (html) => html
       .replace(/<!-- part: (\w+) -->/g, (_, name: string) => part(name))
       .replace('<!-- contracts -->', contracts)
-      .replaceAll('ML-DSA-44', '<span class="name-in-text">ML-DSA-44</span>'), // never breaks at its hyphens
+      // <!-- if fees -->...<!-- else -->...<!-- end -->: what is true of the deployment the site is built for
+      .replace(/<!-- if fees -->([\s\S]*?)(?:<!-- else -->([\s\S]*?))?<!-- end -->/g, (_, live: string, before = '') => (feesLive() ? live : before))
+      // Never breaks at its hyphens. Only in text: not inside a tag, where it would break an attribute such as the description.
+      .replace(/ML-DSA-44(?![^<]*>)/g, '<span class="name-in-text">ML-DSA-44</span>'),
   },
 };
 

@@ -1,12 +1,14 @@
 // Sending a transfer and following it, without any interface. Everything is read from the two
 // chains; the site has no server and does not ask the signers or the relayer.
 import {
-  BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, erc20Abi, formatUnits, pad, parseAbi,
-  parseEventLogs, TransactionNotFoundError, TransactionReceiptNotFoundError, type Address, type Hash, type Hex,
+  BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, erc20Abi, pad, parseAbi,
+  parseEventLogs, TransactionNotFoundError, TransactionReceiptNotFoundError, zeroAddress, type Address, type Hash, type Hex,
 } from 'viem';
 import { getPublicClient, writeContract } from 'wagmi/actions';
 import { dispatchAbi, parseMessage } from '../../attester/src/message.ts';
-import { config, confirmations, contracts, qms, sepolia, type Side } from './wallet.ts';
+import { confirmations, contracts, fromAny, missing, qms, sepolia, type Side } from './chains.ts';
+import { short } from './units.ts';
+import { config } from './wallet.ts';
 
 // Both tokens have 18 decimals.
 export const sides = {
@@ -21,18 +23,11 @@ const abi = parseAbi([
   'function hook() view returns (address)', 'function hooks(bytes) view returns (address[])', 'function hookType() view returns (uint8)',
   'function interchainSecurityModule() view returns (address)', 'function modulesAndThreshold(bytes) view returns (address[], uint8)',
   'function calculateCurrentLevel() view returns (uint256)', 'function maxCapacity() view returns (uint256)',
+  'function quoteTransferRemote(uint32, bytes32, uint256) view returns ((address token, uint256 amount)[])',
   'function paused() view returns (bool)', 'function processedAt(bytes32) view returns (uint48)',
   'event ProcessId(bytes32 indexed messageId)',
   'event SentTransferRemote(uint32 indexed destination, bytes32 indexed recipient, uint256 amount)',
 ]);
-
-/** Cuts instead of rounding, so it never shows more than there is. */
-export function short(value: bigint) {
-  const [whole = '0', fraction = ''] = formatUnits(value, 18).split('.');
-  const decimals = fraction.slice(0, 5).replace(/0+$/, '');
-  if (value > 0n && whole === '0' && !decimals) return '<0.00001';
-  return decimals ? `${whole}.${decimals}` : whole;
-}
 
 /** A reason not to send that the user can understand. Nothing has been sent when this is thrown. */
 export class Refusal extends Error {}
@@ -74,7 +69,7 @@ export async function findModules(from: Side) {
   const [receiveLimit, pause] = await Promise.all([having('calculateCurrentLevel'), having('paused')]);
   return { sendLimit: only(hooks.filter((_, i) => types[i] === RATE_LIMITED)), receiveLimit, pause };
 }
-type Modules = Awaited<ReturnType<typeof findModules>>;
+export type Modules = Awaited<ReturnType<typeof findModules>>;
 
 export async function readRoom(from: Side, modules: Modules) {
   const origin = client(from), destination = client(other(from));
@@ -104,11 +99,29 @@ export async function readBalances(from: Side, account: Address) {
   return { token: await token, coins: await coins };
 }
 
-const call = (from: Side, account: Address, amount: bigint) => ({
+/**
+ * The delivery fee pays for the delivery on the other network, in the coin of this one. The router
+ * quotes it from the gas price stored on chain. The amount does not change it.
+ * Read through the router, so it is zero while the bridge charges no fee.
+ */
+async function readDeliveryFee(from: Side, account: Address) {
+  const [quote] = await client(from).readContract({
+    address: needContracts()[from].router, abi, functionName: 'quoteTransferRemote', args: [sides[other(from)].chain.id, pad(account), 1n],
+  });
+  if (!quote || quote.token !== zeroAddress) throw new Error('The delivery fee is not quoted in the network\'s own coin');
+  return quote.amount;
+}
+/**
+ * What is sent for the delivery fee: 10% more, in case the stored gas price rises before the
+ * transaction is in a block. The contract returns what is not needed in the same transaction.
+ */
+export const withMargin = (deliveryFee: bigint) => deliveryFee + deliveryFee / 10n;
+
+const call = (from: Side, account: Address, amount: bigint, deliveryFee: bigint) => ({
   address: needContracts()[from].router, abi, functionName: 'transferRemote' as const,
   // Always to the sender's own address. Sepolia's coin travels as the value of the transaction.
   args: [sides[other(from)].chain.id, pad(account), amount] as const,
-  value: from === 'sepolia' ? amount : 0n, account,
+  value: (from === 'sepolia' ? amount : 0n) + withMargin(deliveryFee), account,
 });
 
 /**
@@ -118,27 +131,28 @@ const call = (from: Side, account: Address, amount: bigint) => ({
  */
 const gasLimit = (estimate: bigint) => (estimate * 3n) / 2n;
 /**
- * The fee settings for the wallet, what the transfer will likely cost and the most it can cost.
- * The bridge itself takes nothing, and the amount does not change the gas.
+ * The fee settings for the wallet, what the network fee will likely be and the most it can be,
+ * and the delivery fee. The bridge itself takes nothing more, and the amount does not change either.
  * The tip comes from what recent blocks really paid: all three Sepolia RPCs suggest a tip of 2 wei,
  * and a wallet that knows better then asks for several times the fee we showed.
  */
 export async function readFee(from: Side, account: Address) {
+  const delivery = await readDeliveryFee(from, account);
   const [estimate, { baseFeePerGas, reward }] = await Promise.all([
-    client(from).estimateContractGas(call(from, account, 1n)), client(from).getFeeHistory({ blockCount: 10, rewardPercentiles: [50] }),
+    client(from).estimateContractGas(call(from, account, 1n, delivery)), client(from).getFeeHistory({ blockCount: 10, rewardPercentiles: [50] }),
   ]);
   const gas = gasLimit(estimate);
   const tips = (reward ?? []).map(([tip = 0n]) => tip).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const maxPriorityFeePerGas = tips[Math.floor(tips.length / 2)] ?? 0n;
   const baseFee = baseFeePerGas.at(-1)!;
   const maxFeePerGas = 2n * baseFee + maxPriorityFeePerGas; // the base fee can double in about 6 blocks
-  return { request: { gas, maxFeePerGas, maxPriorityFeePerGas }, likely: estimate * (baseFee + maxPriorityFeePerGas), fee: gas * maxFeePerGas };
+  return { request: { gas, maxFeePerGas, maxPriorityFeePerGas }, likely: estimate * (baseFee + maxPriorityFeePerGas), fee: gas * maxFeePerGas, delivery };
 }
 
 /** Contracts have code. An ordinary account has none, or a pointer that begins with 0xef0100 (EIP-7702). */
 const isContract = (code: Hex | undefined) => !!code && code !== '0x' && !code.toLowerCase().startsWith('0xef0100');
 
-/** Reads everything again right before the wallet opens and returns the fee settings. Throws a Refusal if the transfer could fail or get stuck. */
+/** Reads everything again right before the wallet opens and returns the fees. Throws a Refusal if the transfer could fail or get stuck. */
 export async function check(from: Side, amount: bigint, account: Address, modules: Modules) {
   const c = needContracts();
   const origin = client(from), destination = client(other(from));
@@ -154,21 +168,21 @@ export async function check(from: Side, amount: bigint, account: Address, module
   if (amount > room.available) throw new Refusal(tooMuch(room, from));
   if (amount > balances.token) throw new Refusal(`You do not have enough ${symbol}`);
   if (!balances.coins) throw new Refusal(noCoins(from));
-  const { request, fee } = await readFee(from, account);
-  if (balances.coins < fee + (from === 'sepolia' ? amount : 0n)) throw new Refusal(needsFee(from, fee));
+  const { request, fee, delivery } = await readFee(from, account);
+  if (balances.coins < fee + withMargin(delivery) + (from === 'sepolia' ? amount : 0n)) throw new Refusal(needsFee(from, fee + withMargin(delivery)));
   // Sending coins back pays them out of the vault. If the account cannot take them, they would be stuck.
   if (from === 'qms') {
     await destination.call({ account: c.sepolia.router, to: account, value: amount })
       .catch(() => { throw new Refusal('Sepolia cannot pay this amount to your wallet right now'); });
   }
-  await origin.simulateContract(call(from, account, amount));
-  return request;
+  await origin.simulateContract(call(from, account, amount, delivery));
+  return { request, delivery };
 }
-export const noCoins = (from: Side) => `You need some ${sides[from].chain.nativeCurrency.symbol} on ${sides[from].chain.name} for the network fee`;
-export const needsFee = (from: Side, fee: bigint) => `Keep about ${short(fee)} ${sides[from].chain.nativeCurrency.symbol} for the network fee`;
+export const noCoins = (from: Side) => `You need some ${sides[from].chain.nativeCurrency.symbol} on ${sides[from].chain.name} for the fees`;
+export const needsFee = (from: Side, fees: bigint) => `Keep about ${short(fees)} ${sides[from].chain.nativeCurrency.symbol} for the fees`;
 
-export const send = (from: Side, amount: bigint, account: Address, fees: Awaited<ReturnType<typeof check>>): Promise<Hash> =>
-  writeContract(config, { ...call(from, account, amount), ...fees, chainId: sides[from].chain.id });
+export const send = (from: Side, amount: bigint, account: Address, checked: Awaited<ReturnType<typeof check>>): Promise<Hash> =>
+  writeContract(config, { ...call(from, account, amount, checked.delivery), ...checked.request, chainId: sides[from].chain.id });
 
 // ---------- following ----------
 
@@ -199,10 +213,8 @@ export interface Progress {
 export async function readProgress(t: Transfer): Promise<Progress> {
   const c = needContracts();
   const origin = client(t.from), destination = client(other(t.from));
-  const receipt = await origin.getTransactionReceipt({ hash: t.hash }).catch((error) => {
-    if (error instanceof TransactionReceiptNotFoundError) return undefined;
-    throw error;
-  });
+  // Asked of each RPC: one that has pruned an old receipt answers "nothing", which would leave the transfer waiting forever.
+  const receipt = await fromAny(t.from, (rpc) => rpc.getTransactionReceipt({ hash: t.hash }).catch(missing(TransactionReceiptNotFoundError)));
   if (!receipt) return { step: 'sending', learned: await findReplacement(t) };
   if (receipt.status === 'reverted') return { step: 'sending', learned: { result: 'failed' } };
 
@@ -228,10 +240,7 @@ export async function readProgress(t: Transfer): Promise<Progress> {
 /** In the wallet a waiting transaction can be sped up or cancelled. It then has another hash but the same nonce. */
 async function findReplacement(t: Transfer): Promise<Partial<Transfer> | undefined> {
   const origin = client(t.from);
-  const tx = await origin.getTransaction({ hash: t.hash }).catch((error) => {
-    if (error instanceof TransactionNotFoundError) return undefined;
-    throw error;
-  });
+  const tx = await fromAny(t.from, (rpc) => rpc.getTransaction({ hash: t.hash }).catch(missing(TransactionNotFoundError)));
   if (tx) return t.nonce === undefined ? { nonce: tx.nonce } : undefined;
   // RPCs behind one address can disagree for a moment, so wait before believing that it is gone.
   if (t.nonce === undefined || Date.now() - t.sentAt < 60_000) return undefined;

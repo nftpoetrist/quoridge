@@ -18,6 +18,8 @@ interface Options {
   chain?: string; known?: string[]; kind?: 'eip6963' | 'legacy' | 'two' | 'none';
   /** Broken RPC hosts. */
   down?: RegExp;
+  /** The test presses Bridge, so the wallet is asked to send (and refuses). */
+  sends?: boolean;
 }
 
 const ETH = 1_234_567_890_000_000_000n; // 1.23456789
@@ -30,8 +32,11 @@ const abi = parseAbi([
   'function interchainSecurityModule() view returns (address)', 'function modulesAndThreshold(bytes) view returns (address[], uint8)',
   'function calculateCurrentLevel() view returns (uint256)', 'function maxCapacity() view returns (uint256)', 'function paused() view returns (bool)',
   'function balanceOf(address) view returns (uint256)', 'function getEthBalance(address) view returns (uint256)',
+  'function quoteTransferRemote(uint32, bytes32, uint256) view returns ((address token, uint256 amount)[])',
+  'function transferRemote(uint32, bytes32, uint256) payable returns (bytes32)',
 ]);
-function contract(to: string, data: Hex): Hex | undefined {
+function contract(to: string, data: Hex | undefined): Hex | undefined {
+  if (!data || data === '0x') return '0x'; // coins paid to an ordinary account
   if (data.startsWith('0x82ad56cb')) { // wagmi bundles reads on Sepolia through Multicall3
     const { args } = decodeFunctionData({ abi: multicall3Abi, data });
     return encodeFunctionResult({ abi: multicall3Abi, functionName: 'aggregate3', result: (args![0] as unknown as { target: Address; callData: Hex }[]).map((c) => {
@@ -44,13 +49,16 @@ function contract(to: string, data: Hex): Hex | undefined {
   const result = {
     hook: at(1), hooks: [at(2), at(3)], hookType: limit ? 10 : 3, interchainSecurityModule: at(9), modulesAndThreshold: [[at(4), at(5), at(6)], 3],
     calculateCurrentLevel: limit ? LIMIT : undefined, maxCapacity: LIMIT, paused: to.endsWith('5') ? false : undefined, balanceOf: QETH, getEthBalance: ETH,
+    quoteTransferRemote: [{ token: `0x${'0'.repeat(40)}`, amount: 400_000_000_000_000n }], // a delivery fee of 0.0004
+    transferRemote: `0x${'ab'.repeat(32)}`,
   }[functionName];
   return result === undefined ? undefined : encodeFunctionResult({ abi, functionName, result } as any);
 }
 function answer(body: { method: string; id: number; params: any[] }, qms: boolean) {
   const answers: Record<string, () => unknown> = {
     eth_chainId: () => (qms ? QMS : SEPOLIA), eth_blockNumber: () => '0x10', eth_getBalance: () => toHex(ETH), eth_estimateGas: () => toHex(300_000),
-    eth_gasPrice: () => toHex(1_000_000_000), eth_feeHistory: () => ({ oldestBlock: '0x7', baseFeePerGas: ['0x3b9aca00', '0x3b9aca00'], gasUsedRatio: [0.5], reward: [['0x3b9aca00']] }), eth_call: () => contract(body.params[0].to, body.params[0].data),
+    eth_gasPrice: () => toHex(1_000_000_000), eth_feeHistory: () => ({ oldestBlock: '0x7', baseFeePerGas: ['0x3b9aca00', '0x3b9aca00'], gasUsedRatio: [0.5], reward: [['0x3b9aca00']] }), eth_call: () => contract(body.params[0].to, body.params[0].data ?? body.params[0].input),
+    eth_getCode: () => '0x',
     eth_getBlockByNumber: () => ({ number: '0x10', baseFeePerGas: toHex(1_000_000_000), transactions: [], timestamp: '0x1' }),
   };
   const result = answers[body.method]?.();
@@ -86,7 +94,7 @@ async function test(name: string, options: Options, run: (page: Page, is: (what:
     await page.goto(url);
     await run(page, is, context);
     const used = await calls(page);
-    const asks = used.filter((call) => /sign|send/i.test(call));
+    const asks = used.filter((call) => (options.sends ? /sign/i : /sign|send/i).test(call));
     is(`asked the wallet for ${asks}`, !asks.length);
     const foreign = [...hosts].filter((host) => !/^(localhost|rpc\.testnet\.qms\.finance|ethereum-sepolia-rpc\.publicnode\.com|sepolia\.drpc\.org|sepolia\.gateway\.tenderly\.co)$/.test(host));
     is(`talked to ${foreign}`, !foreign.length);
@@ -157,40 +165,55 @@ await Promise.all([
     await connect(page);
     await wait(page, 'Enter an amount');
   }),
-  test('QMS is added to a wallet that does not know it', {}, async (page, is) => {
+  test('QMS is added to a wallet that does not know it, only when Bridge is pressed', { sends: true }, async (page, is) => {
     await connect(page);
     await balance(page, '1.23456');
     await page.getByRole('button', { name: 'Reverse direction' }).click();
     await balance(page, 'Balance 0.0006');
-    await wait(page, 'Switch to QMS Testnet');
-    await shot(page, 'switch');
-    await submit(page).click();
     await wait(page, 'Enter an amount');
+    await page.waitForTimeout(300);
+    is('reversing alone asked the wallet to change networks', !(await calls(page)).some((m) => /switch|add/i.test(m)));
+    await page.evaluate(() => { (window as any).fake.reject = { eth_sendTransaction: 4001 }; });
+    await page.fill('#amount', '0.0001');
+    await page.locator('.submit:enabled', { hasText: 'Bridge' }).click();
+    await note(page, 'You declined the request');
+    const used = await calls(page);
+    is(`asked in this order: ${used}`, used.includes('wallet_addEthereumChain') && used.indexOf('wallet_addEthereumChain') < used.indexOf('eth_sendTransaction'));
+    is('sent on another network', await page.evaluate(() => (window as any).fake.state.chain) === QMS);
     const added = await page.evaluate(() => (window as any).fake.state.calls.find((call: any) => call.method === 'wallet_addEthereumChain').params[0]);
     is(`wrong network details ${JSON.stringify(added)}`, added.chainId === QMS && added.nativeCurrency.symbol === 'QMS' && added.nativeCurrency.decimals === 18
       && added.rpcUrls[0] === 'https://rpc.testnet.qms.finance' && added.blockExplorerUrls[0] === 'https://testnet.qmsscan.io');
   }),
-  test('declining the network change is explained', { known: [SEPOLIA, QMS] }, async (page) => {
+  test('declining the network change is explained and sends nothing', { known: [SEPOLIA, QMS], sends: true }, async (page, is) => {
     await connect(page);
     await page.locator('.account').waitFor();
     await page.getByRole('button', { name: 'Reverse direction' }).click();
+    await balance(page, 'Balance 0.0006');
+    await page.fill('#amount', '0.0001');
     await page.evaluate(() => { (window as any).fake.reject = { wallet_switchEthereumChain: 4001 }; });
-    await submit(page).click();
+    await page.locator('.submit:enabled', { hasText: 'Bridge' }).click();
     await note(page, 'You declined the request');
     await page.evaluate(() => { (window as any).fake.reject = { wallet_switchEthereumChain: -32002 }; });
-    await submit(page).click();
+    await page.locator('.submit:enabled', { hasText: 'Bridge' }).click();
     await note(page, 'already has an open request');
-    await page.evaluate(() => { (window as any).fake.reject = {}; });
-    await submit(page).click();
-    await note(page, '1 qETH = 1 SepoliaETH');
+    is('sent after a declined switch', !(await calls(page)).includes('eth_sendTransaction'));
+    await page.evaluate(() => { (window as any).fake.reject = { eth_sendTransaction: 4001 }; });
+    await page.locator('.submit:enabled', { hasText: 'Bridge' }).click();
+    await page.waitForFunction(() => (window as any).fake.state.calls.some((call: any) => call.method === 'eth_sendTransaction'));
+    is('switched', await page.evaluate(() => (window as any).fake.state.chain) === QMS);
   }),
-  test('changes made inside the wallet are followed', { known: ['0x1', SEPOLIA] }, async (page) => {
+  test('changes made inside the wallet are followed', { known: ['0x1', SEPOLIA], sends: true }, async (page, is) => {
     await connect(page);
     await page.locator('.account').waitFor();
     await page.evaluate((b) => { const f = (window as any).fake; f.state.accounts = [b]; f.save(); f.emit('accountsChanged', [b]); }, B);
     await page.locator('.account', { hasText: '0x2222…2222' }).waitFor();
     await page.evaluate(() => { const f = (window as any).fake; f.state.chain = '0x1'; f.save(); f.emit('chainChanged', '0x1'); });
-    await wait(page, 'Switch to Sepolia');
+    await page.fill('#amount', '0.1');
+    await page.evaluate(() => { (window as any).fake.reject = { wallet_switchEthereumChain: 4001 }; });
+    await page.locator('.submit:enabled', { hasText: 'Bridge' }).click();
+    await note(page, 'You declined the request');
+    const asked = await page.evaluate(() => (window as any).fake.state.calls.filter((call: any) => call.method === 'wallet_switchEthereumChain').at(-1)?.params[0].chainId);
+    is(`asked to switch to ${asked}`, asked === SEPOLIA);
     await page.evaluate(() => { const f = (window as any).fake; f.state.allowed = false; f.save(); f.emit('accountsChanged', []); }); // locked
     await wait(page, 'Connect wallet');
   }),
@@ -247,7 +270,8 @@ await Promise.all([
   test('the strip with the QMS links stays in view', {}, async (page, is) => {
     const strip = page.locator('.strip');
     const links = await strip.locator('a').evaluateAll((all) => all.map((a) => (a as HTMLAnchorElement).href));
-    is(`wrong links ${links}`, String(links) === 'https://docs.qms.finance/,https://x.com/QMSnetwork,https://discord.com/invite/qmsnetwork');
+    is(`wrong links ${links}`, String(links) === 'https://qms.finance/,https://docs.qms.finance/,https://x.com/QMSnetwork,https://discord.com/invite/qmsnetwork');
+    is('it is not named QMS Network', (await strip.locator('.strip-name').textContent()) === 'QMS Network');
     for (const y of [0, 900, 1e6]) {
       await page.evaluate((top) => scrollTo({ top, behavior: 'instant' }), y);
       is(`it moved at ${y}`, (await strip.boundingBox())!.y === 800 - 44);
@@ -264,7 +288,6 @@ await Promise.all([
     await balance(page, '1.23456');
     await page.fill('#amount', '1.2');
     const title = page.getByRole('heading', { name: 'Two kinds of signatures' });
-    const top = () => page.locator('#about').evaluate((e) => Math.round(e.getBoundingClientRect().top));
     const start = await page.evaluate(() => ({ scrolled: scrollY, top: document.getElementById('about')!.getBoundingClientRect().top }));
     is(`it does not start below the first screen: ${JSON.stringify(start)}`, start.top + start.scrolled >= 800);
     await shot(page, 'bridge');
@@ -324,8 +347,10 @@ await Promise.all([
     }
     is('a placeholder was not filled in', !/<!-- (part|contracts)/.test(await page.content()));
     const addresses = await page.locator('.addresses a').evaluateAll((all) => all.map((a) => (a as HTMLAnchorElement).href));
-    is(`wrong address links ${addresses}`, addresses.length === 6 && new Set(addresses).size === 6
-      && addresses.every((href, i) => href.startsWith(i < 3 ? 'https://sepolia.etherscan.io/address/0x' : 'https://testnet.qmsscan.io/address/0x')));
+    // Three per network, four once the delivery fee is live
+    const half = addresses.length / 2;
+    is(`wrong address links ${addresses}`, [6, 8].includes(addresses.length) && new Set(addresses).size === addresses.length
+      && addresses.every((href, i) => href.startsWith(i < half ? 'https://sepolia.etherscan.io/address/0x' : 'https://testnet.qmsscan.io/address/0x')));
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await page.locator('.copy').first().click();
     await page.locator('.copy.copied').waitFor();

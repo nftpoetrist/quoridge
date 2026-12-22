@@ -3,33 +3,8 @@
 // a check that phone wallets accept QMS Testnet.
 import { connectorsForWallets } from '@rainbow-me/rainbowkit';
 import { injectedWallet } from '@rainbow-me/rainbowkit/wallets';
-import { defineChain, type Address } from 'viem';
 import { createConfig, fallback, http } from 'wagmi';
-import { sepolia as viemSepolia } from 'wagmi/chains';
-
-/** Filled in by vite.config.ts from the bridge's own settings. */
-declare const __BRIDGE__: {
-  rpcUrls: Record<Side, string[]>;
-  contracts: Record<Side, { router: Address; mailbox: Address }> | null;
-  confirmations: number | 'finalized';
-};
-export type Side = 'sepolia' | 'qms';
-/** Null when the site was built without a deployment. The router on QMS is also the qETH token. */
-export const { contracts, confirmations } = __BRIDGE__;
-
-export const sepolia = defineChain({
-  ...viemSepolia,
-  nativeCurrency: { name: 'Sepolia Ether', symbol: 'SepoliaETH', decimals: 18 }, // not "ETH", so that nobody takes it for real ETH
-  rpcUrls: { default: { http: __BRIDGE__.rpcUrls.sepolia } },
-});
-export const qms = defineChain({
-  id: 19480,
-  name: 'QMS Testnet',
-  nativeCurrency: { name: 'QMS', symbol: 'QMS', decimals: 18 },
-  rpcUrls: { default: { http: __BRIDGE__.rpcUrls.qms } },
-  blockExplorers: { default: { name: 'QMSScan', url: 'https://testnet.qmsscan.io' } },
-  testnet: true,
-});
+import { qms, rpcUrls, sepolia } from './chains.ts';
 
 // Wallets answer this request at once. Older ones only set window.ethereum; they are offered as
 // "Browser Wallet", but only when nothing announced itself, because it would be the same wallet twice.
@@ -47,8 +22,8 @@ export const config = createConfig({
     { appName: 'Quoridge', projectId: '' }, // used by WalletConnect only
   ),
   transports: {
-    [sepolia.id]: fallback(__BRIDGE__.rpcUrls.sepolia.map((url) => http(url))),
-    [qms.id]: fallback(__BRIDGE__.rpcUrls.qms.map((url) => http(url))),
+    [sepolia.id]: fallback(rpcUrls.sepolia.map((url) => http(url))),
+    [qms.id]: fallback(rpcUrls.qms.map((url) => http(url))),
   },
 });
 declare module 'wagmi' {

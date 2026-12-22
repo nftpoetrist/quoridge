@@ -1,10 +1,11 @@
 // One transfer from the wallet to the other network.
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
-import { useSwitchChain, useWatchAsset } from 'wagmi';
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useAccount, useSwitchChain, useWatchAsset } from 'wagmi';
 import { removeTransfer, updateTransfer, useTransfers } from './store.ts';
-import { other, readProgress, short, sides, type Transfer } from './transfer.ts';
-import { confirmations, contracts, qms } from './wallet.ts';
+import { confirmations, contracts, qms } from './chains.ts';
+import { other, readProgress, sides, type Transfer } from './transfer.ts';
+import { short } from './units.ts';
 
 // Seconds. Measured on the real testnets: 112-146 from Sepolia, 22-112 from QMS.
 const USUAL = { sepolia: 150, qms: 110 };
@@ -23,6 +24,20 @@ function Follower({ transfer }: { transfer: Transfer }) {
   const { data } = useProgress(transfer);
   useEffect(() => { if (data?.learned) updateTransfer(transfer.id, data.learned); }, [data, transfer.id]);
   return null;
+}
+
+// The passport and its ML-DSA code load only once a transfer is about to arrive, so the bridge stays light.
+type PassportModule = typeof import('./passport.tsx');
+let passport: PassportModule | undefined;
+const loadPassport = () => import('./passport.tsx').then((module) => (passport = module));
+export const preloadPassport = () => { if (!passport) void loadPassport().catch(() => {}); };
+const LazyPassport = lazy(() => loadPassport().then((module) => ({ default: module.Passport })));
+
+/** Shows the plain card if the passport cannot be loaded or drawn. */
+class Fallback extends Component<{ plain: ReactNode; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() { return this.state.failed ? this.props.plain : this.props.children; }
 }
 
 export const summary = (t: Transfer) => ({ arrived: 'Arrived', failed: 'Failed', cancelled: 'Cancelled' })[t.result!] ?? 'On its way';
@@ -44,6 +59,12 @@ export function Status({ transfer: t, close }: { transfer: Transfer; close: () =
 
   const state = (done: boolean, current: boolean) => (done ? 'done' : current ? 'now' : undefined);
   const arrived = t.result === 'arrived';
+  // Once arrived, the card becomes the transfer's passport; loaded already, it appears at once. The choice is
+  // kept: switching from the lazy component to the loaded one later would start the checks again.
+  const chosen = useRef<typeof LazyPassport | PassportModule['Passport']>(undefined);
+  if (arrived && !chosen.current) chosen.current = passport?.Passport ?? LazyPassport;
+  const Passport = chosen.current ?? LazyPassport;
+  useEffect(() => { if (step === 'delivering') preloadPassport(); }, [step]);
   const about = arrived ? `It is in your wallet on ${target.chain.name}`
     : t.result === 'failed' ? `${source.name} rejected the transaction. Your ${sides[t.from].symbol} did not move; only the network fee was paid`
     : t.result === 'cancelled' ? 'This transaction was replaced in your wallet, and no transfer was sent'
@@ -52,7 +73,11 @@ export function Status({ transfer: t, close }: { transfer: Transfer; close: () =
     : seconds > LATE ? 'This takes longer than usual. The services of the bridge may be offline. The transfer waits and continues when they are back'
     : `${left > 90 ? `About ${Math.round(left / 60)} minutes left` : left > 45 ? 'About a minute left' : left > 0 ? 'Less than a minute left' : 'Any moment now'}. You can close this page`;
 
-  return (
+  const buttons = <>
+    <button type="button" className="submit" onClick={() => { if (t.result) removeTransfer(t.id); close(); }}>New transfer</button>
+    {arrived && t.from === 'sepolia' && <ShowToken />}
+  </>;
+  const plain = (
     <div className="card">
       <div className="status">
         <h1>{arrived ? 'Transfer complete' : stopped ? 'Transfer not sent' : 'Transfer on its way'}</h1>
@@ -75,21 +100,28 @@ export function Status({ transfer: t, close }: { transfer: Transfer; close: () =
         </ol>
         <p className={`about${stopped || isError || (!arrived && seconds > LATE) ? ' error' : ''}`} aria-live="polite">{about}</p>
       </div>
-      <button type="button" className="submit" onClick={() => { if (t.result) removeTransfer(t.id); close(); }}>New transfer</button>
-      {arrived && t.from === 'sepolia' && <ShowToken />}
+      {buttons}
     </div>
+  );
+  if (!arrived) return plain;
+  return (
+    <Fallback key={t.id} plain={plain}>
+      <Suspense fallback={plain}><Passport from={t.from} hash={t.hash}>{buttons}</Passport></Suspense>
+    </Fallback>
   );
 }
 
 /** Wallets do not show an unknown token by themselves. */
 function ShowToken() {
+  const { chainId } = useAccount();
   const { switchChainAsync } = useSwitchChain();
   const { watchAssetAsync } = useWatchAsset();
   const [state, setState] = useState<'idle' | 'asking' | 'added' | 'failed'>('idle');
   async function add() {
     setState('asking');
     try {
-      await switchChainAsync({ chainId: qms.id }); // a wallet adds a token to the network it is on
+      // A wallet adds a token to the network it is on. Some wallets refuse a switch to the network they are already on.
+      if (chainId !== qms.id) await switchChainAsync({ chainId: qms.id });
       setState(await watchAssetAsync({ type: 'ERC20', options: { address: contracts!.qms.router, symbol: 'qETH', decimals: 18 } }) ? 'added' : 'failed');
     } catch { setState('failed'); }
   }

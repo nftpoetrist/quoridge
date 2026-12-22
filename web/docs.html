@@ -34,8 +34,10 @@
       <a href="#transfer">How a transfer works</a>
       <a href="#signatures">Hybrid signatures</a>
       <a href="#checks">Delivery checks</a>
+      <a href="#passport">Transfer passport</a>
       <a href="#assets">Assets and limits</a>
-      <p>Security</p>
+      <!-- if fees --><a href="#fees">Fees</a>
+      <!-- end -->      <p>Security</p>
       <a href="#trust">Trust model</a>
       <a href="#limits">Known limits</a>
       <p>Reference</p>
@@ -61,16 +63,16 @@
       <section id="use">
         <h2>Use the bridge</h2>
         <ol class="numbered">
-          <li><strong>Get test coins.</strong> Sending from Sepolia takes SepoliaETH, from the <a href="https://sepolia-faucet.pk910.de" target="_blank" rel="noopener noreferrer">Sepolia faucet</a>. Sending back also takes a little QMS for the network fee, from the <a href="https://faucet.testnet.qms.finance" target="_blank" rel="noopener noreferrer">QMS faucet</a>.</li>
+          <li><strong>Get test coins.</strong> Sending from Sepolia takes SepoliaETH, from the <a href="https://sepolia-faucet.pk910.de" target="_blank" rel="noopener noreferrer">Sepolia faucet</a>. Sending back also takes a little QMS for the <!-- if fees -->fees<!-- else -->network fee<!-- end -->, from the <a href="https://faucet.testnet.qms.finance" target="_blank" rel="noopener noreferrer">QMS faucet</a>.</li>
           <li><strong>Connect a wallet.</strong> The site reads your address and balances. It does not ask for a signature.</li>
-          <li><strong>Enter an amount.</strong> Balance, fee, daily limit and the state of both networks are checked before your wallet opens.</li>
+          <li><strong>Enter an amount.</strong> Balance, <!-- if fees -->fees<!-- else -->fee<!-- end -->, daily limit and the state of both networks are checked before your wallet opens.</li>
           <li><strong>Confirm once.</strong> A transfer is a single transaction, without a token approval.</li>
-          <li><strong>Follow it.</strong> The same address receives the asset on the other network. You can close the page in the meantime.</li>
+          <li><strong>Follow it.</strong> The same address receives the asset on the other network. You can close the page in the meantime. Once it arrives, its card becomes its <a href="#passport">transfer passport</a>.</li>
         </ol>
         <dl class="facts-list">
           <div><dt>Sepolia to QMS Testnet</dt><dd>About 2 minutes</dd></div>
           <div><dt>QMS Testnet to Sepolia</dt><dd>30 to 90 seconds</dd></div>
-          <div><dt>Fees</dt><dd>The network fee only</dd></div>
+          <div><dt>Fees</dt><dd><!-- if fees -->A network fee and a delivery fee, both in the coin of the network you send from<!-- else -->The network fee only<!-- end --></dd></div>
           <div><dt>Wallets</dt><dd>Browser extensions, tested with MetaMask in Chrome</dd></div>
           <div><dt>Not supported yet</dt><dd>WalletConnect and smart contract wallets</dd></div>
         </dl>
@@ -141,6 +143,19 @@
         <p>The emergency stop halts deliveries, not sending. A transfer sent while it is active waits until it is lifted.</p>
       </section>
 
+      <section id="passport">
+        <h2>Transfer passport</h2>
+        <p>When a transfer arrives, its card on the bridge turns into its transfer passport. Your browser then checks the delivery again, reading both chains directly. No server of ours takes part. <strong>Copy link</strong> gives a page at <code>/passport</code> where anyone can run the same checks for that transfer.</p>
+        <dl class="facts-list wide">
+          <div><dt>Classical signatures</dt><dd>Recovers the ECDSA signers from the delivery data and compares them with the validators named by the security module on the receiving side.</dd></div>
+          <div><dt>Post-quantum signatures</dt><dd>Verifies the ML-DSA-44 signatures over the bytes the contract defines, with the same library the signers use.</dd></div>
+          <div><dt>Sent</dt><dd>On Sepolia, the sending block is at least 8 blocks deep. On QMS Testnet, its RPC reports the block as <code>finalized</code>.</dd></div>
+          <div><dt>Accepted</dt><dd>The receiving contract required all four delivery checks, and the Mailbox recorded the delivery.</dd></div>
+        </dl>
+        <p>The contract keeps only a hash of each ML-DSA-44 public key, so the keys themselves come with this site. The browser uses a key only when its SHAKE256 hash matches the one in the contract. A wrong key therefore fails the check and cannot make one pass.</p>
+        <p>The passport reads the chains through public RPCs, asking the next one when one fails or no longer keeps old data, while the signers wait for two of three Sepolia providers to agree. It reads the checks as the contracts hold them now: had the owner replaced them since the delivery, the passport could not confirm the transfer. The code that runs the checks also comes from this site, and the ML-DSA-44 library, <code>@noble/post-quantum</code>, has not been independently audited.</p>
+      </section>
+
       <section id="assets">
         <h2>Assets and limits</h2>
         <div class="table">
@@ -157,13 +172,28 @@
         <p>Each asset has its own vault, its own emergency stop and its own limit for each direction. A limit refills continuously over 24 hours. Starting from a full limit, up to about twice the amount can pass within one day.</p>
       </section>
 
+      <!-- if fees -->
+      <section id="fees">
+        <h2>Fees</h2>
+        <p>A transfer has two fees, both paid in the coin of the network you send from. The bridge keeps neither of them.</p>
+        <dl class="facts-list wide">
+          <div><dt>Network fee</dt><dd>The gas of your own transaction, paid to the network as with any transaction.</dd></div>
+          <div><dt>Delivery fee</dt><dd>The gas of the delivery on the other network. The relayer pays it there, and you pay it back when sending, through Hyperlane's Interchain Gas Paymaster.</dd></div>
+        </dl>
+        <p>The delivery fee is the gas a delivery needs, times the current gas price of the other network, times a fixed exchange rate of 1 SepoliaETH = 1 QMS. Test coins have no market price, so the rate is a choice, not a measurement. A delivery checks two ML-DSA-44 signatures and uses about 3 million gas; the fee covers about 3.15 million to QMS Testnet and 3.55 million to Sepolia.</p>
+        <p>The site sends 10% more than the quote in case the price rises before the transaction is in a block, and the contract returns the rest in the same transaction. A transfer that has not paid is not delivered. Anyone can pay for it later, and it is then delivered.</p>
+        <p>On each network a small service keeps the gas price of the other network up to date. Its key can set that price and nothing else. The fees collected go to the relayer's wallet.</p>
+      </section>
+      <!-- end -->
+
       <section id="trust">
         <h2>Trust model</h2>
         <p>A user of the bridge relies on the following parties.</p>
         <dl class="facts-list wide">
           <div><dt>Signers</dt><dd>Two ECDSA and two ML-DSA-44 keys together can approve any message, within the daily limit. One operator currently runs all six signers.</dd></div>
           <div><dt>Owner</dt><dd>Can upgrade the contracts, replace the checks, change the limits and use the emergency stop. The owner is a single ECDSA account.</dd></div>
-          <div><dt>Relayer</dt><dd>Delivers messages and pays for the gas. It can delay a transfer but cannot change one.</dd></div>
+          <div><dt>Relayer</dt><dd>Delivers messages and pays for the gas<!-- if fees -->, which the delivery fees pay back<!-- end -->. It can delay a transfer but cannot change one.</dd></div>
+          <!-- if fees --><div><dt>Fee keeper</dt><dd>Sets the gas price that delivery fees are based on. A wrong price makes fees too high or too low. It cannot move assets or change a transfer.</dd></div><!-- end -->
           <div><dt>RPC providers</dt><dd>On Sepolia, two of three independent providers must agree. QMS Testnet is read through its one public RPC.</dd></div>
         </dl>
         <p>The site has no server of its own. It reads both chains directly and keeps your list of transfers in your browser.</p>
@@ -220,7 +250,7 @@
         <p>The times to QMS Testnet leave out the first transfer, which waited for full finality on Sepolia and took 926 seconds. The cost of one verification was simulated on each live network.</p>
       </section>
 
-      <p class="updated">Last updated 20 December 2026</p>
+      <p class="updated">Last updated 22 December 2026</p>
     </main>
   </div>
 
