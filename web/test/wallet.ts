@@ -272,6 +272,10 @@ await Promise.all([
     const links = await strip.locator('a').evaluateAll((all) => all.map((a) => (a as HTMLAnchorElement).href));
     is(`wrong links ${links}`, String(links) === 'https://qms.finance/,https://docs.qms.finance/,https://x.com/QMSnetwork,https://discord.com/invite/qmsnetwork');
     is('it is not named QMS Network', (await strip.locator('.strip-name').textContent()) === 'QMS Network');
+    is('QMS Testnet is not on the left, or the QMS links not on the right', await strip.locator('nav').evaluate((nav) => {
+      const [first, last, box] = [nav.firstElementChild!, nav.lastElementChild!, nav.getBoundingClientRect()];
+      return first.textContent === 'QMS Testnet' && first.getBoundingClientRect().left === box.left && last.getBoundingClientRect().right === box.right;
+    }));
     for (const y of [0, 900, 1e6]) {
       await page.evaluate((top) => scrollTo({ top, behavior: 'instant' }), y);
       is(`it moved at ${y}`, (await strip.boundingBox())!.y === 800 - 44);

@@ -44,7 +44,8 @@ html { scroll-padding-bottom: calc(var(--strip) + 12px); }
 body { padding-bottom: var(--strip); }
 .strip { position: fixed; z-index: 4; right: 0; bottom: 0; left: 0; border-top: 1px solid rgb(255 255 255 / 0.09); background: rgb(17 13 35 / 0.86); backdrop-filter: blur(14px); }
 .strip nav { display: flex; align-items: center; gap: 26px; width: min(1120px, 100% - 40px); height: calc(var(--strip) - 1px); margin: 0 auto; color: var(--muted); font-size: 14px; line-height: 1; }
-.strip-name { display: flex; align-items: center; gap: 8px; padding-right: 26px; border-right: 1px solid rgb(255 255 255 / 0.14); color: #fff; font-weight: 600; white-space: nowrap; }
+.strip nav > span { flex-shrink: 0; white-space: nowrap; }
+.strip-name { display: flex; margin-left: auto; align-items: center; gap: 8px; padding-right: 26px; border-right: 1px solid rgb(255 255 255 / 0.14); color: #fff; font-weight: 600; }
 .strip a { white-space: nowrap; display: flex; align-items: center; gap: 8px; height: 100%; color: #cfcce6; font-weight: 500; text-decoration: none; transition: color 0.15s; }
 .strip a:hover { color: #fff; }
 .strip svg { width: 18px; height: 18px; }
@@ -473,9 +474,14 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
   .strip nav { gap: 20px; }
   .strip-name { padding-right: 20px; }
 }
+@media (max-width: 680px) {
+  .strip-name { gap: 0; font-size: 0; } /* the nav's label still names it */
+}
+@media (max-width: 510px) {
+  .strip nav > span:first-child { display: none; }
+}
 @media (max-width: 530px) {
   .navbar .wordmark { gap: 0; font-size: 0; } /* only the logo fits */
-  .strip-name { gap: 0; font-size: 0; } /* the nav's label still names it */
 }
 @media (max-width: 430px) {
   .about-link { display: none; } /* About is right below the bridge */
