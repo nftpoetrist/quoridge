@@ -137,7 +137,7 @@ It reads the modules as they are now; had the owner replaced them since the deli
 QMS block limit 36M, Osaka limit per transaction 16.7M. Simulation: `node attester/test/live-gas.ts`
 
 ## Not proven yet
-- The unmodified official relayer. The agents (`agents-v4.0.0`) run on the real testnets, but our relayer has one change: permission for a gateway on a local address (`hyperlane/agents/allow-loopback-local-test.patch`). While the services run on the Mac, this patched version is also used on testnet; after moving to a server we switch to the unmodified official version.
+- The unmodified official relayer. The agents (`agents-v4.0.0`) run on the real testnets, but our build has two changes: permission for a gateway on a local address (`hyperlane/agents/allow-loopback-local-test.patch`), and an HTTP server that listens on `127.0.0.1` only (`hyperlane/agents/bind-loopback.patch`; unpatched it listens on every interface without a login, and the relayer accepts changes there). While the services run on the Mac, this patched version is also used on testnet; after moving to a server the first patch goes, and the agents' ports must then be closed to the outside by the server's own firewall.
 - On QMS all signers trust the single known public RPC. If it lies, it fools the classical and the PQ signers alike. This needs our own node.
 - The owner of the bridge route can change these checks. The owner key should be a multisig.
 

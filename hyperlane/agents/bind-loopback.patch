@@ -1,0 +1,23 @@
+diff --git a/rust/main/hyperlane-base/src/server/base_server.rs b/rust/main/hyperlane-base/src/server/base_server.rs
+index 01ecc94..2767345 100644
+--- a/rust/main/hyperlane-base/src/server/base_server.rs
++++ b/rust/main/hyperlane-base/src/server/base_server.rs
+@@ -26,7 +26,8 @@ impl Server {
+     ///  - custom_routes - additional routes to be served by the server as per the specific agent
+     pub fn run_with_custom_router(self: Arc<Self>, router: Router) -> JoinHandle<()> {
+         let port = self.listen_port;
+-        tracing::info!(port, "starting server on 0.0.0.0");
++        // LOCAL BUILD: metrics and the relayer API answer this machine only; they have no login.
++        tracing::info!(port, "starting server on 127.0.0.1");
+ 
+         let core_metrics_clone = self.core_metrics.clone();
+ 
+@@ -40,7 +41,7 @@ impl Server {
+         tokio::task::Builder::new()
+             .name("agent::server")
+             .spawn(async move {
+-                let url = format!("0.0.0.0:{port}");
++                let url = format!("127.0.0.1:{port}");
+                 let listener = tokio::net::TcpListener::bind(url)
+                     .await
+                     .expect("Failed to bind to TCP port");

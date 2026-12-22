@@ -61,7 +61,7 @@ Every run of `local-deploy.sh` regenerates the local test keys in `.local/keys`.
 
 ### With the official agents
 
-Check out the `agents-v4.0.0` tag of the Hyperlane repo, apply `hyperlane/agents/allow-loopback-local-test.patch`, run `cargo build --release --locked --bin validator --bin relayer` in `rust/main` and pass the output folder to the test. The patch is only for agents that run on the same computer as the gateway.
+Check out the `agents-v4.0.0` tag of the Hyperlane repo, apply the two patches in `hyperlane/agents/`, run `cargo build --release --locked --bin validator --bin relayer` in `rust/main` and pass the output folder to the test. `allow-loopback-local-test.patch` is only for agents that run on the same computer as the gateway. `bind-loopback.patch` makes the agents' HTTP server listen on this computer only: unpatched, it listens on every network interface without a login, and the relayer's part of it can change its gas payment rules, its message queue and its nonces.
 
 ## Site
 
@@ -85,7 +85,7 @@ scripts/testnet.sh start     # services; also: status, transfer [asset], stop, c
 scripts/testnet.sh always-on # macOS: start at login and after a crash; undo with always-off
 ```
 
-Turn on the computer's firewall before starting the services: the official agents listen on ports 9100-9106 on every network interface, without a login.
+Build the agents with both patches (see above). Unpatched, they listen on ports 9100-9106 on every network interface without a login, and the relayer accepts changes there; `scripts/testnet.sh status` warns when a port is open to the network.
 
 Give the rehearsal a folder with a checkout of the version that is live (with `contracts` and `attester/node_modules` in it) to rehearse upgrading it.
 

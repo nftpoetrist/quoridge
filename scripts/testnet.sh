@@ -100,6 +100,11 @@ case "${1:-}" in
     for port in 8600 8601 8602 8610 8611 8612; do
       echo "PQ signer $port: $(curl -s -m 3 "http://127.0.0.1:$port/health" || echo unreachable)"
     done
+    # The agents' HTTP servers have no login, and the relayer's accepts changes. They must answer this computer only.
+    exposed="$(lsof -nP -iTCP:9100-9106 -sTCP:LISTEN 2>/dev/null | awk 'NR > 1 && $9 !~ /^127\.0\.0\.1:/ && $9 !~ /^\[::1\]:/ { print $9 }' | sort -u | tr '\n' ' ')"
+    if [ -n "$exposed" ]; then
+      echo "WARNING: agent ports open to the network: $exposed- build the agents with hyperlane/agents/bind-loopback.patch"
+    fi
     tail -5 "$LOG" 2> /dev/null || true ;;
   transfer) ts transfer "${@:2}" ;;
   *) echo "Usage: $0 keys | deploy | check | start | stop | status | always-on | always-off | transfer [tUSD|ETH|QMS] [there] [back]" >&2; exit 1 ;;
