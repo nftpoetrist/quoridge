@@ -1,12 +1,14 @@
 // Reads the finished deployment back from the chains and compares it with what we intended.
 // Needs no wallet. Fails on the first difference.
 import assert from 'node:assert/strict';
-import { getAddress, hexToBytes, pad, parseAbi, slice, zeroAddress, type Address } from 'viem';
+import { existsSync, readFileSync } from 'node:fs';
+import { bytesToHex, getAddress, hexToBytes, pad, parseAbi, slice, zeroAddress, type Address } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { asset } from './assets.ts';
+import { EXCHANGE_RATE, GAS_OVERHEAD } from './fees.ts';
 import { pqKeyFromSeed, preparedKey, readSecretFile } from './keys.ts';
 import {
-  chains, coreAddress, GATEWAY_PORT, indexes, keyFile, names, pairs, publicClient, readDeployment, THRESHOLD,
+  chains, coreAddress, feeKeyFile, GATEWAY_PORT, indexes, keyFile, names, other, pairs, pqPublicKeysFile, publicClient, readDeployment, relayerKeyFile, THRESHOLD,
 } from './testnet.ts';
 
 const abi = parseAbi([
@@ -23,6 +25,8 @@ const abi = parseAbi([
   'function preparedKeys() view returns (address[])', 'function threshold() view returns (uint256)',
   'function originDomain() view returns (uint32)', 'function originMailbox() view returns (bytes32)',
   'function deploymentId() view returns (bytes32)', 'function urls() view returns (string[])',
+  'function beneficiary() view returns (address)', 'function tokenGasOracles(address, uint32) view returns (address)',
+  'function destinationGasOverhead(uint32) view returns (uint256)', 'function remoteGasData(uint32) view returns (uint128, uint128)',
 ]);
 const d = readDeployment();
 const same = (a: string, b: string, label: string) => assert.equal(a.toLowerCase(), b.toLowerCase(), label);
@@ -70,12 +74,17 @@ for (const [origin, destination] of pairs) {
       same(await read(module, role), router, `limited ${role}`);
       same(await read(module, 'owner'), d.deployer, 'limit owner');
     };
+    // What sending goes through: the Merkle tree the validators sign, the limit if the route has
+    // one, and the gas paymaster once there is a delivery fee. The order does not matter.
     const hook = await read(router, 'hook') as Address;
-    if (limitOnSend) {
-      const hooks = await read(hook, 'hooks', ['0x']) as Address[];
-      const limits = hooks.filter((h) => getAddress(h) !== getAddress(coreAddress(destination, 'merkleTreeHook')));
-      assert.deepEqual([hooks.length, limits.length], [2, 1], 'sending must go through the Merkle tree and the limit');
-      await checkLimit(limits[0]!, 'sender');
+    const igp = d.fees?.contracts[destination].igp;
+    if (limitOnSend || igp) {
+      const hooks = (await read(hook, 'hooks', ['0x']) as Address[]).map((h) => getAddress(h));
+      const known = [coreAddress(destination, 'merkleTreeHook'), ...(igp ? [igp] : [])].map((h) => getAddress(h));
+      const limits = hooks.filter((h) => !known.includes(h));
+      assert.deepEqual([hooks.length, limits.length], [known.length + (limitOnSend ? 1 : 0), limitOnSend ? 1 : 0], 'unexpected hooks when sending');
+      assert.ok(known.every((h) => hooks.includes(h)), igp ? 'sending must go through the Merkle tree and pay the delivery fee' : 'sending must go through the Merkle tree');
+      if (limitOnSend) await checkLimit(limits[0]!, 'sender');
     } else same(hook, zeroAddress, 'this route uses the default hook');
 
     await checkProxy(router);
@@ -115,10 +124,32 @@ for (const [origin, destination] of pairs) {
   assert.deepEqual(await read(pq, 'urls'), [`http://127.0.0.1:${GATEWAY_PORT}/`]);
   const keys = await read(pq, 'preparedKeys') as Address[];
   assert.equal(keys.length, indexes.length);
+  // The keys the site publishes for the transfer passport must be these same keys.
+  assert.ok(existsSync(pqPublicKeysFile), 'the public keys for the site are missing: run the deployment again');
+  const published = JSON.parse(readFileSync(pqPublicKeysFile, 'utf8'))[origin] as string[];
+  assert.equal(published.length, indexes.length, 'published public keys');
   for (const i of indexes) {
-    const expected = preparedKey(pqKeyFromSeed(hexToBytes(readSecretFile(keyFile('pq', origin, i)))).publicKey);
-    assert.equal(await client.getCode({ address: keys[i]! }), expected, `PQ key ${i}`);
+    const publicKey = pqKeyFromSeed(hexToBytes(readSecretFile(keyFile('pq', origin, i)))).publicKey;
+    assert.equal(await client.getCode({ address: keys[i]! }), preparedKey(publicKey), `PQ key ${i}`);
+    assert.equal(published[i], bytesToHex(publicKey), `published public key ${i}`);
   }
-  console.log(`PASS  ${chains[origin].displayName} -> ${chains[destination].displayName}: the PQ module has the right keys and route`);
+  console.log(`PASS  ${chains[origin].displayName} -> ${chains[destination].displayName}: the PQ module has the right keys and route, and the site publishes the same keys`);
+
+  // The delivery fee for messages to the other chain, collected here
+  if (d.fees) {
+    const { oracle, igp } = d.fees.contracts[destination];
+    const remote = chains[other(destination)].domain;
+    const address = (file: string) => privateKeyToAccount(readSecretFile(file)).address;
+    same(await read(igp, 'owner'), d.deployer, 'gas paymaster owner');
+    same(await read(igp, 'beneficiary'), address(relayerKeyFile), 'fees go to the relayer');
+    await checkProxy(igp);
+    same(await read(igp, 'tokenGasOracles', [zeroAddress, remote]), oracle, 'gas price oracle');
+    assert.equal(await read(igp, 'destinationGasOverhead', [remote]), GAS_OVERHEAD[other(destination)], 'gas overhead');
+    same(await read(oracle, 'owner'), address(feeKeyFile), 'the fee keeper sets the gas price');
+    const [rate, price] = await read(oracle, 'remoteGasData', [remote]) as [bigint, bigint];
+    assert.equal(rate, EXCHANGE_RATE, 'exchange rate');
+    assert.ok(price > 0n, 'gas price');
+    console.log(`PASS  delivery fee on ${chains[destination].displayName}: rate 1:1, ${chains[other(destination)].displayName} gas at ${price} wei, fees go to the relayer`);
+  }
 }
 if (d.missing.length) console.log(`Not deployed yet: ${d.missing.join(', ')}`);

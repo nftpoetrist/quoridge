@@ -2,14 +2,20 @@
 // check, run the official agents, transfer both ways, restart, transfer again. Sends nothing to
 // the real networks. Prints the gas the real deployment needs.
 // With a checkout of the version that is live now, it deploys and runs that version first and
-// then adds the missing routes with this one, while the old services are still running.
+// then upgrades it with this one. A transfer sent before the upgrade, without a delivery fee,
+// must still arrive.
+// Also tries the delivery fee: paying too little, not paying, paying later, the fee keeper.
 // Usage: node attester/test/testnet-rehearsal.ts [folder with the live version]
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, openSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { createPublicClient, formatEther, http, parseAbi, parseEther, toHex, type PublicClient } from 'viem';
+import {
+  createPublicClient, createWalletClient, encodeAbiParameters, formatEther, http, keccak256, pad, parseAbi, parseEther, parseEventLogs, toHex,
+  type Address, type Hash, type Hex, type PublicClient,
+} from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { dispatchAbi, parseMessage } from '../src/message.ts';
 import { startProxy } from './anvil-proxy.ts';
 
 const root = new URL('../../', import.meta.url).pathname;
@@ -24,8 +30,25 @@ const forks = [
 ];
 const env = {
   ...process.env, QUORIDGE_DIR: dir, QUORIDGE_DELIVERY_MINUTES: '3',
-  QUORIDGE_RPC_SEPOLIA: 'http://127.0.0.1:8747', QUORIDGE_RPC_QMSTESTNET: 'http://127.0.0.1:8748',
+  QUORIDGE_RPC_SEPOLIA: 'http://127.0.0.1:8747', QUORIDGE_RPC_QMSTESTNET: 'http://127.0.0.1:8748', QUORIDGE_FEE_KEEPER_SECONDS: '10',
 };
+const abi = parseAbi([
+  'function transferRemote(uint32,bytes32,uint256) payable returns (bytes32)', 'function delivered(bytes32) view returns (bool)',
+  'function hook() view returns (address)', 'function hooks(bytes) view returns (address[])', 'function setHook(address)',
+  'function getAddress(address[]) view returns (address)', 'function deploy(address[]) returns (address)',
+  'function quoteTransferRemote(uint32, bytes32, uint256) view returns ((address token, uint256 amount)[])',
+  'function destinationGas(uint32) view returns (uint256)', 'function quoteGasPayment(uint32, uint256) view returns (uint256)',
+  'function payForGas(bytes32, uint32, uint256, address) payable', 'function remoteGasData(uint32) view returns (uint128, uint128)',
+]);
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(label: string, minutes: number, done: () => Promise<boolean>) {
+  const begin = Date.now();
+  while (!(await done())) {
+    if (Date.now() - begin > minutes * 60_000) throw new Error(`Timed out: ${label}`);
+    await sleep(2000);
+  }
+  return Math.round((Date.now() - begin) / 1000);
+}
 const children: ChildProcess[] = [];
 const stops: (() => Promise<void>)[] = [];
 const script = (name: string, args: string[] = [], extra: Record<string, string> = {}, from = root) => new Promise<void>((resolve, reject) => {
@@ -58,16 +81,44 @@ try {
   }
 
   await script('testnet-keys');
-  let old: ChildProcess | undefined;
+  // Transactions of the rehearsal itself, sent straight to a fork
+  const send = async (i: number, from: Hex, to: Address, functionName: string, args: readonly unknown[], value = 0n): Promise<Hash> => {
+    const wallet = createWalletClient({ account: privateKeyToAccount(from), transport: http(`http://127.0.0.1:${forks[i]!.port}`) });
+    const hash = await wallet.writeContract({ chain: null, address: to, abi, functionName, args, value } as any);
+    assert.equal((await clients[i]!.waitForTransactionReceipt({ hash })).status, 'success', `${functionName} ${hash}`);
+    return hash;
+  };
+  const messageId = async (i: number, hash: Hash) => {
+    const [log] = parseEventLogs({ abi: dispatchAbi, logs: (await clients[i]!.getTransactionReceipt({ hash })).logs });
+    return parseMessage(log!.args.message).id;
+  };
+  let early: Hex | undefined;
   if (previous) {
     await script('testnet-deploy', ['--local'], { HYP_KEY: key }, previous);
-    old = services(previous);
+    const old = services(previous);
     await script('testnet-transfer', [], {}, previous);
+    // A transfer without a fee that the old services have not delivered when the routers start to charge.
+    old.kill('SIGTERM');
+    await ended(old);
+    const { readDeployment: liveVersion, testerKeyFile, chains } = await importSettings();
+    const tester = (await import('../src/keys.ts')).readSecretFile(testerKeyFile);
+    const router = liveVersion().bridges.find((b) => b.id === 'ETH')!.routers.sepolia;
+    const amount = parseEther('0.0003');
+    early = await messageId(0, await send(0, tester, router, 'transferRemote', [chains.qmstestnet.domain, pad(privateKeyToAccount(tester).address), amount], amount));
   }
   await script('testnet-deploy', ['--local'], { HYP_KEY: key });
-  const { assetIds, coreAddress, indexes, keyFile, names, readDeployment } = await importSettings();
-  const { bridges } = readDeployment();
+  const { assetIds, chains, coreAddress, indexes, keyFile, names, readDeployment, readState, relayerKeyFile, testerKeyFile } = await importSettings();
+  const { readSecretFile } = await import('../src/keys.ts');
+  const { CLAIM_AT, GAS_OVERHEAD, priceIsOff, gasPrice } = await import('../src/fees.ts');
+  const { bridges, fees } = readDeployment();
   assert.deepEqual(bridges.map((b) => b.id), assetIds);
+  assert.ok(fees, 'the delivery fee is not in place');
+  if (early) assert.deepEqual(fees.unpaid, [early], 'the transfer sent before the fee is not recorded');
+  else assert.deepEqual(fees.unpaid, []);
+  // Forks report a gas price of about 1 gwei on both sides, so fees here are higher than on the real networks.
+  for (const c of clients) {
+    await c.request({ method: 'anvil_setBalance', params: [privateKeyToAccount(readSecretFile(testerKeyFile)).address, toHex(parseEther('10'))] } as any);
+  }
   for (const [i, f] of forks.entries()) {
     const client = clients[i]!;
     const steps = new Map<string, bigint>();
@@ -79,8 +130,11 @@ try {
         const r = await client.getTransactionReceipt({ hash: tx.hash });
         assert.equal(r.status, 'success', tx.hash);
         // Routes are deployed one after the other, so the last one that had started is the one.
+        const feesFrom = BigInt(readState().fees![names[i]!]!.startBlock!);
         const step = r.to && !tx.input.slice(2) ? 'funding'
-          : bridges.filter((b) => (b.id !== 'tUSD' || !previous) && BigInt(b.startBlock[names[i]!]) < n).at(-1)?.id ?? (previous ? 'live version' : 'core, token and PQ module');
+          : n >= feesFrom ? 'delivery fee'
+          : previous ? 'live version'
+          : bridges.filter((b) => BigInt(b.startBlock[names[i]!]) < n).at(-1)?.id ?? 'core, token and PQ module';
         steps.set(step, (steps.get(step) ?? 0n) + r.gasUsed);
         if (r.gasUsed > biggest) biggest = r.gasUsed;
       }
@@ -96,24 +150,70 @@ try {
   assert.deepEqual(await nonces(), before, 'a repeated deployment must not send transactions');
   await script('testnet-check');
 
-  if (old) {
-    // Someone uses the new route before the services know it. The old signers pass that block;
-    // after the upgrade the transfer must still arrive.
-    const early = script('testnet-transfer', ['ETH']);
-    early.catch(() => {}); // awaited below
-    await new Promise((resolve) => setTimeout(resolve, 45_000));
-    const nextBlock = async () => ((await (await fetch('http://127.0.0.1:8600/health')).json()) as { nextBlock: string }).nextBlock;
-    assert.ok(BigInt(await nextBlock()) > BigInt(bridges.find((b) => b.id === 'ETH')!.startBlock.sepolia), 'the old signers are not past the new route');
-    old.kill('SIGTERM');
-    await ended(old);
-    old = services();
-    await early;
-    console.log('PASS  a transfer sent before the upgrade arrived after it');
+  const first = services();
+  const mailbox = (n: number) => coreAddress(names[n]!, 'mailbox');
+  const delivered = (n: number, id: Hex) => clients[n]!.readContract({ address: mailbox(n), abi, functionName: 'delivered', args: [id] });
+  if (early) {
+    const seconds = await until('the transfer sent before the fee', 10, () => delivered(1, early!));
+    console.log(`PASS  a transfer sent before the routers charged arrived without a fee, ${seconds} s after the services started`);
   }
-  const first = old ?? services();
-  for (const id of assetIds) if (id !== 'ETH' || !previous) await script('testnet-transfer', [id]);
+  for (const id of assetIds) await script('testnet-transfer', [id]);
+
+  // Paying one wei too little is refused when sending; the exact quote is accepted.
+  const tester = readSecretFile(testerKeyFile);
+  const me = privateKeyToAccount(tester).address;
+  const eth = bridges.find((b) => b.id === 'ETH')!.routers;
+  const amount = parseEther('0.0001');
+  const args = [chains.qmstestnet.domain, pad(me), amount] as const;
+  const [quote] = await clients[0]!.readContract({ address: eth.sepolia, abi, functionName: 'quoteTransferRemote', args });
+  assert.ok(quote!.amount > 0n);
+  const simulate = (value: bigint) => clients[0]!.simulateContract({ account: me, address: eth.sepolia, abi, functionName: 'transferRemote', args, value });
+  await assert.rejects(simulate(amount + quote!.amount - 1n), 'one wei too little was accepted');
+  await simulate(amount + quote!.amount);
+  console.log(`PASS  the delivery fee of ${formatEther(quote!.amount)} ETH must be paid in full when sending`);
+
+  // A message that did not pay is not delivered, even when a later one is. Paying afterwards
+  // delivers it. To send one, the owner removes the fee from the router for a moment.
+  const charging = await clients[0]!.readContract({ address: eth.sepolia, abi, functionName: 'hook' });
+  const free = (await clients[0]!.readContract({ address: charging, abi, functionName: 'hooks', args: ['0x'] })).slice(0, -1);
+  const factory = coreAddress('sepolia', 'staticAggregationHookFactory');
+  const freeHook = await clients[0]!.readContract({ address: factory, abi, functionName: 'getAddress', args: [free] });
+  if (!await clients[0]!.getCode({ address: freeHook })) await send(0, key, factory, 'deploy', [free]);
+  await send(0, key, eth.sepolia, 'setHook', [freeHook]);
+  const unpaid = await messageId(0, await send(0, tester, eth.sepolia, 'transferRemote', args, amount));
+  await send(0, key, eth.sepolia, 'setHook', [charging]);
+  await script('testnet-transfer', ['ETH', '0.0002', '0']);
+  assert.equal(await delivered(1, unpaid), false, 'a message without a fee was delivered');
+  console.log('PASS  a message without a fee waits while a later one that paid arrives');
+  const gas = await clients[0]!.readContract({ address: eth.sepolia, abi, functionName: 'destinationGas', args: [chains.qmstestnet.domain] }) + GAS_OVERHEAD.qmstestnet;
+  const igp = fees.contracts.sepolia.igp;
+  const due = await clients[0]!.readContract({ address: igp, abi, functionName: 'quoteGasPayment', args: [chains.qmstestnet.domain, gas] });
+  await send(0, tester, igp, 'payForGas', [unpaid, chains.qmstestnet.domain, gas, me], due);
+  const late = await until('the message paid for afterwards', 15, () => delivered(1, unpaid));
+  console.log(`PASS  paying afterwards delivers it, ${late} s after the payment`);
+
+  // The fee keeper puts a wrong gas price right. The QMS chain stores Sepolia's price.
+  const oracle = fees.contracts.qmstestnet.oracle;
+  const slot = keccak256(encodeAbiParameters([{ type: 'uint256' }, { type: 'uint256' }], [BigInt(chains.sepolia.domain), 1n])); // remoteGasData is the second slot
+  const [rate] = await clients[1]!.readContract({ address: oracle, abi, functionName: 'remoteGasData', args: [chains.sepolia.domain] });
+  await clients[1]!.request({ method: 'anvil_setStorageAt', params: [oracle, slot, pad(toHex((1n << 128n) | rate))] } as any);
+  assert.deepEqual(await clients[1]!.readContract({ address: oracle, abi, functionName: 'remoteGasData', args: [chains.sepolia.domain] }), [rate, 1n]);
+  const fixed = await until('the fee keeper fixing the gas price', 3, async () => {
+    const [, price] = await clients[1]!.readContract({ address: oracle, abi, functionName: 'remoteGasData', args: [chains.sepolia.domain] });
+    return !priceIsOff(price, await gasPrice([env.QUORIDGE_RPC_SEPOLIA]));
+  });
+  console.log(`PASS  the fee keeper corrected a wrong gas price within ${fixed} s`);
+
+  // Collected fees go to the relayer.
+  const relayer = privateKeyToAccount(readSecretFile(relayerKeyFile)).address;
+  const collected = CLAIM_AT * 10n;
+  const held = await clients[0]!.getBalance({ address: relayer });
+  await clients[0]!.request({ method: 'anvil_setBalance', params: [igp, toHex(collected)] } as any);
+  await until('fees passed on to the relayer', 3, async () => await clients[0]!.getBalance({ address: igp }) === 0n);
+  assert.equal(await clients[0]!.getBalance({ address: relayer }) - held, collected, 'the relayer did not get the fees');
+  console.log('PASS  collected fees went to the relayer');
+
   // Validators must not publish anything about this computer.
-  const { readSecretFile } = await import('../src/keys.ts');
   for (const [i, n] of names.entries()) {
     const locations = await clients[i]!.readContract({
       address: coreAddress(n, 'validatorAnnounce'),

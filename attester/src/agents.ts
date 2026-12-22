@@ -16,6 +16,8 @@ export interface AgentChain {
   mailbox: Address;
   merkleTreeHook: Address;
   validatorAnnounce: Address;
+  /** Where senders pay for delivery. Zero while the routes charge no fee. */
+  interchainGasPaymaster?: Address;
 }
 
 export function agentConfig(chains: AgentChain[]): object {
@@ -37,11 +39,23 @@ export function agentConfig(chains: AgentChain[]): object {
         mailbox: c.mailbox,
         merkleTreeHook: c.merkleTreeHook,
         validatorAnnounce: c.validatorAnnounce,
-        // Unused: the bridge charges no relay fee on testnet.
-        interchainGasPaymaster: '0x0000000000000000000000000000000000000000',
+        interchainGasPaymaster: c.interchainGasPaymaster ?? '0x0000000000000000000000000000000000000000',
       }]),
     ),
   };
+}
+
+/**
+ * What the relayer asks before it delivers. With fees, a message must have paid for at least half
+ * of the gas its delivery is estimated to need (Hyperlane's default fraction); only the messages
+ * sent before the routers charged are delivered without a payment.
+ */
+export function gasPaymentEnforcement(fees: { unpaid: string[] } | undefined): string {
+  if (!fees) return JSON.stringify([{ type: 'none' }]);
+  return JSON.stringify([
+    ...(fees.unpaid.length ? [{ type: 'none', matchingList: [{ messageId: fees.unpaid }] }] : []),
+    { type: 'onChainFeeQuoting', gasFraction: '1 / 2' },
+  ]);
 }
 
 /** Limits the relayer to our own token routers. */

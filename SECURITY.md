@@ -12,6 +12,7 @@ The destination chain requires at least two of three ECDSA signatures, at least 
 - **The owner.** A single ECDSA account can upgrade the contracts and change the checks.
 - **The public RPC of QMS Testnet.** It is the only source the signers have for that chain. On Sepolia, two of three providers must agree.
 - **The ML-DSA-44 verifier.** It is unaudited research code.
+- **The fee keeper.** A service key sets the gas price that delivery fees are based on. A wrong price makes fees too high or too low; it cannot move assets or change a transfer.
 
 Signers wait for QMS finality but do not verify the finalization proof. On Sepolia they wait for 8 blocks, so a deeper reorganization could leave minted tokens without backing.
 

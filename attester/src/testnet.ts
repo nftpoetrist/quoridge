@@ -3,9 +3,10 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { createPublicClient, http, type Address, type PublicClient } from 'viem';
+import { createPublicClient, http, type Address, type Hex, type PublicClient } from 'viem';
 import { assetIds, type AssetId } from './assets.ts';
 import type { Route } from './attestation.ts';
+import { GAS_OVERHEAD, type FeeChain, type FeeContracts } from './fees.ts';
 
 export const root = fileURLToPath(new URL('../../', import.meta.url));
 /** Keys, generated config and service data. Never committed. */
@@ -46,6 +47,10 @@ export const keyFile = (kind: 'pq' | 'ecdsa', origin: ChainName, index: number) 
 export const relayerKeyFile = `${dir}/keys/relayer`;
 /** A throwaway user wallet for test transfers. */
 export const testerKeyFile = `${dir}/keys/tester`;
+/** The fee keeper: owns the gas price oracles and nothing else. */
+export const feeKeyFile = `${dir}/keys/fees`;
+/** The ML-DSA-44 public keys, by origin chain. Public: the site publishes them for the transfer passport. */
+export const pqPublicKeysFile = `${dir}/pq-public-keys.json`;
 
 export type PqRoute = Route & { ism: Address };
 /** The token route of one asset. */
@@ -62,6 +67,10 @@ export interface State {
   token?: Address;
   routes: Partial<Record<ChainName, PqRoute>>; // keyed by origin
   bridges: Partial<Record<AssetId, Bridge>>;
+  /** Delivery fees, by the chain that collects them. */
+  fees?: Partial<Record<ChainName, FeeContracts>>;
+  /** Sent before the routers charged a fee and not delivered then. Recorded once every router charges. */
+  unpaid?: Hex[];
 }
 
 export function readState(): State {
@@ -82,7 +91,7 @@ export function saveState(state: State): void {
 
 /** Like readState, but fails unless everything that at least one working route needs is recorded. */
 export function readDeployment() {
-  const { token, routes, startBlock, deployer, bridges } = readState();
+  const { token, routes, startBlock, deployer, bridges, fees, unpaid } = readState();
   const deployed = assetIds.flatMap((id) => {
     const bridge = bridges[id];
     return bridge?.routers ? [{ id, routers: bridge.routers, startBlock: bridge.startBlock }] : [];
@@ -90,15 +99,25 @@ export function readDeployment() {
   if (!token || !deployer || !deployed.length || names.some((n) => !routes[n] || startBlock[n] === undefined)) {
     throw new Error('The deployment is not complete');
   }
+  const charged = unpaid !== undefined && names.every((n) => fees?.[n]?.oracle && fees[n].igp);
   return {
     token, deployer, bridges: deployed, missing: assetIds.filter((id) => !deployed.some((b) => b.id === id)),
     routes: routes as Record<ChainName, PqRoute>, startBlock: startBlock as Record<ChainName, number>,
+    /** Absent until every router charges the delivery fee. */
+    fees: charged ? { contracts: fees as Record<ChainName, Required<FeeContracts>>, unpaid } : undefined,
   };
 }
 
 export function publicClient(name: ChainName): PublicClient {
   return createPublicClient({ transport: http(chains[name].rpcUrls[0], { retryCount: 5, retryDelay: 1000 }), pollingInterval: 2000 });
 }
+
+export const other = (n: ChainName): ChainName => (n === 'sepolia' ? 'qmstestnet' : 'sepolia');
+/** What the fee code needs to know about a chain. */
+export const feeChain = (n: ChainName): FeeChain & { overhead: bigint } => ({
+  name: n, domain: chains[n].domain, rpcUrls: chains[n].rpcUrls, mailbox: coreAddress(n, 'mailbox'), merkleTreeHook: coreAddress(n, 'merkleTreeHook'),
+  proxyAdmin: coreAddress(n, 'proxyAdmin'), aggregationHookFactory: coreAddress(n, 'staticAggregationHookFactory'), overhead: GAS_OVERHEAD[n],
+});
 
 export function coreAddress(chain: ChainName, name: string): Address {
   const yaml = readFileSync(`${registry}/chains/${chain}/addresses.yaml`, 'utf8');

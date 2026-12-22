@@ -1,9 +1,12 @@
 // Moves a small amount of an asset to the other chain and part of it back, with the throwaway
-// test wallet. Usage: node testnet-transfer.ts [asset] [there] [back]
+// test wallet. Pays the delivery fee with 10% too much and checks that the rest comes back and
+// that the gas paid for covers what the delivery really used.
+// Usage: node testnet-transfer.ts [asset] [there] [back]
 import assert from 'node:assert/strict';
-import { createWalletClient, formatEther, http, pad, parseAbi, parseEther, parseEventLogs, type Address } from 'viem';
+import { createWalletClient, formatEther, getAddress, http, pad, parseAbi, parseEther, parseEventLogs, zeroAddress, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { asset, parseAssetId, type AssetId } from './assets.ts';
+import { feeAbi } from './fees.ts';
 import { readSecretFile } from './keys.ts';
 import { dispatchAbi, parseMessage } from './message.ts';
 import { chains, coreAddress, names, publicClient, readDeployment, testerKeyFile, type ChainName } from './testnet.ts';
@@ -15,7 +18,9 @@ const DELIVERY_MINUTES = Number(process.env.QUORIDGE_DELIVERY_MINUTES ?? 60);
 const abi = parseAbi([
   'function claim()', 'function approve(address,uint256) returns (bool)', 'function balanceOf(address) view returns (uint256)',
   'function totalSupply() view returns (uint256)', 'function transferRemote(uint32,bytes32,uint256) payable returns (bytes32)',
-  'function delivered(bytes32) view returns (bool)',
+  'function delivered(bytes32) view returns (bool)', 'function processedAt(bytes32) view returns (uint48)',
+  'function quoteTransferRemote(uint32, bytes32, uint256) view returns ((address token, uint256 amount)[])',
+  'event ProcessId(bytes32 indexed messageId)',
 ]);
 const d = readDeployment();
 const routers = d.bridges.find((b) => b.id === id)?.routers;
@@ -43,13 +48,42 @@ async function until(label: string, minutes: number, done: () => Promise<boolean
   }
 }
 async function transfer(origin: ChainName, destination: ChainName, amount: bigint) {
-  const receipt = await write(origin, routers![origin], 'transferRemote', [chains[destination].domain, pad(account.address), amount], native && origin === home ? amount : 0n);
+  const args = [chains[destination].domain, pad(account.address), amount];
+  const [quote] = await read(origin, routers![origin], 'quoteTransferRemote', args) as { token: Address; amount: bigint }[];
+  assert.equal(quote!.token, zeroAddress, 'the fee is paid in the chain\'s own coin');
+  const fee = quote!.amount;
+  const sent = native && origin === home ? amount : 0n;
+  const receipt = await write(origin, routers![origin], 'transferRemote', args, sent + fee + fee / 10n);
   const begin = Date.now();
   const [log] = parseEventLogs({ abi: dispatchAbi, logs: receipt.logs });
   const { id } = parseMessage(log!.args.message);
   console.log(`${chains[origin].displayName} -> ${chains[destination].displayName}: sent ${receipt.transactionHash}, message ${id}`);
-  await until(`delivery of ${id}`, DELIVERY_MINUTES, () => read(destination, coreAddress(destination, 'mailbox'), 'delivered', [id]));
+  const igp = d.fees?.contracts[origin].igp;
+  const payment = parseEventLogs({ abi: feeAbi, logs: receipt.logs, eventName: 'GasPayment' }).find((l) => igp && getAddress(l.address) === getAddress(igp));
+  if (igp) {
+    assert.ok(payment, 'no delivery fee was paid');
+    assert.equal(payment.args.payment, fee, 'paid something else than the quote');
+    // The only transaction of this wallet in its block, so the balance shows exactly what it cost.
+    const [before, after] = await Promise.all([receipt.blockNumber - 1n, receipt.blockNumber].map((blockNumber) => client[origin].getBalance({ address: account.address, blockNumber })));
+    assert.equal(before! - after!, sent + fee + receipt.gasUsed * receipt.effectiveGasPrice, 'the extra 10% did not come back');
+    console.log(`  delivery fee ${formatEther(fee)} ${chains[origin].symbol} for ${payment.args.gasAmount} gas, the extra 10% came back`);
+  } else assert.equal(fee, 0n, 'a fee without a gas paymaster we know');
+  const mailbox = coreAddress(destination, 'mailbox');
+  await until(`delivery of ${id}`, DELIVERY_MINUTES, () => read(destination, mailbox, 'delivered', [id]));
   console.log(`  delivered after ${Math.round((Date.now() - begin) / 1000)} s`);
+  if (payment) {
+    // A node a block behind can still answer 0 here, and have no logs for that block yet.
+    let processed: { transactionHash: Hex | null } | undefined;
+    await until(`the delivery transaction of ${id}`, 2, async () => {
+      const block = BigInt(await read(destination, mailbox, 'processedAt', [id]));
+      if (block === 0n) return false;
+      [processed] = await client[destination].getContractEvents({ address: mailbox, abi, eventName: 'ProcessId', args: { messageId: id }, fromBlock: block, toBlock: block });
+      return !!processed?.transactionHash;
+    });
+    const { gasUsed } = await client[destination].getTransactionReceipt({ hash: processed!.transactionHash! });
+    assert.ok(payment.args.gasAmount >= gasUsed, `paid for ${payment.args.gasAmount} gas, the delivery used ${gasUsed}`);
+    console.log(`  the delivery used ${gasUsed} gas of the ${payment.args.gasAmount} paid for`);
+  }
 }
 const coins = (chain: ChainName) => client[chain].getBalance({ address: account.address });
 const locked = (): Promise<bigint> => (native

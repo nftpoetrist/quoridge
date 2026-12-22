@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import { asset, assetIds, type AssetId } from '../src/assets.ts';
-import { createPublicClient, createWalletClient, http, pad, parseAbi, parseEther, parseEventLogs, toHex, type Address, type Hex } from 'viem';
+import { createPublicClient, createWalletClient, http, pad, parseAbi, parseEther, parseEventLogs, toHex, type Address } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { agentConfig, relayerWhitelist } from '../src/agents.ts';
 import { startGateway } from '../src/gateway.ts';

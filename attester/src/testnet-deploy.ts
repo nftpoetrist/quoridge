@@ -11,9 +11,10 @@ import { bytesToHex, createWalletClient, formatEther, hexToBytes, http, parseEth
 import { nonceManager, privateKeyToAccount } from 'viem/accounts';
 import { asset, assetIds, parseRouters, routeConfig, type RouteSide } from './assets.ts';
 import { artifact, deployPqIsm } from './deploy-pq.ts';
+import { installFees, sender, unpaidMessages } from './fees.ts';
 import { pqKeyFromSeed, readSecretFile } from './keys.ts';
 import {
-  chains, coreAddress, dir, GATEWAY_PORT, hyperlaneCli, indexes, keyFile, names, pairs, publicClient,
+  chains, coreAddress, dir, feeChain, feeKeyFile, GATEWAY_PORT, hyperlaneCli, indexes, keyFile, names, other, pairs, pqPublicKeysFile, publicClient,
   readState, registry, relayerKeyFile, root, saveState, testerKeyFile, THRESHOLD, warpId, type ChainName,
 } from './testnet.ts';
 
@@ -31,15 +32,21 @@ const state = readState();
 if (state.deployer && state.deployer !== owner) throw new Error(`This deployment was started by ${state.deployer}`);
 state.deployer = owner;
 
-/** Gas money for the services. Validators announce themselves once; the relayer pays for deliveries. */
-const FUNDING: Record<ChainName, { relayer: bigint; validator: bigint; tester: bigint }> = {
-  sepolia: { relayer: parseEther('0.1'), validator: parseEther('0.005'), tester: parseEther('0.02') },
-  qmstestnet: { relayer: parseEther('1'), validator: parseEther('0.05'), tester: parseEther('0.2') },
+/**
+ * Gas money for the services. Validators announce themselves once; the relayer pays for deliveries
+ * and gets the delivery fees back; the fee keeper pays for price updates and fee claims, measured
+ * on a Sepolia fork at 35,559 and 36,997 gas, so 0.0005 SepoliaETH covers about 13 of them at 1 gwei
+ * and millions at the few thousand wei Sepolia has lately cost. If the keeper runs dry, transfers still
+ * go through: the relayer checks the gas paid for, not the price, and the keeper only logs the failure.
+ */
+const FUNDING: Record<ChainName, { relayer: bigint; validator: bigint; tester: bigint; fees: bigint }> = {
+  sepolia: { relayer: parseEther('0.1'), validator: parseEther('0.005'), tester: parseEther('0.02'), fees: parseEther('0.0005') },
+  qmstestnet: { relayer: parseEther('1'), validator: parseEther('0.05'), tester: parseEther('0.2'), fees: parseEther('0.05') },
 };
 /** The wallets to pay on one chain, as key file and target balance. */
 function fundingTargets(n: ChainName): [string, bigint][] {
   return [
-    [relayerKeyFile, FUNDING[n].relayer], [testerKeyFile, FUNDING[n].tester],
+    [relayerKeyFile, FUNDING[n].relayer], [testerKeyFile, FUNDING[n].tester], [feeKeyFile, FUNDING[n].fees],
     ...indexes.map((i): [string, bigint] => [keyFile('ecdsa', n, i), FUNDING[n].validator]),
   ];
 }
@@ -62,11 +69,13 @@ for (const n of names) {
   console.log(`${chains[n].displayName}: ${formatEther(before[n])} ${chains[n].symbol}`);
 }
 
-/** Gas of each step, rounded up from the rehearsal. Sepolia charges far more for new contracts (EIP-8037). */
-const GAS: Record<ChainName, { core: bigint; token: bigint; pq: bigint; route: bigint }> = {
-  sepolia: { core: 200_000_000n, token: 10_000_000n, pq: 180_000_000n, route: 80_000_000n },
-  qmstestnet: { core: 30_000_000n, token: 0n, pq: 25_000_000n, route: 12_000_000n },
+/** Gas of each step, rounded up from the rehearsal. Sepolia charges far more for new contracts (EIP-8037). The delivery fee measured 39.5M and 6.0M. */
+const GAS: Record<ChainName, { core: bigint; token: bigint; pq: bigint; route: bigint; fees: bigint }> = {
+  sepolia: { core: 200_000_000n, token: 10_000_000n, pq: 180_000_000n, route: 80_000_000n, fees: 45_000_000n },
+  qmstestnet: { core: 30_000_000n, token: 0n, pq: 25_000_000n, route: 12_000_000n, fees: 7_000_000n },
 };
+/** The delivery fee is in place once every router charges it and the messages sent before are known. */
+const feesDone = () => state.unpaid !== undefined;
 
 // Show what is about to happen and wait for a typed yes.
 if (!local) {
@@ -84,6 +93,7 @@ if (!local) {
       const { home, symbol, dailyLimit } = asset(id);
       plan.push([names[home] === n ? `${id} vault, at most ${dailyLimit} ${id} per day and direction` : `${symbol} token for ${id}`, GAS[n].route]);
     }
+    if (!feesDone()) plan.push([`delivery fee: gas price oracle, gas paymaster, fee hook on ${assetIds.length} routers`, GAS[n].fees]);
     let services = 0n;
     for (const [file, target] of fundingTargets(n)) {
       const balance = await client[n].getBalance({ address: privateKeyToAccount(readSecretFile(file)).address });
@@ -170,6 +180,10 @@ for (const [origin, destination] of pairs) {
   }
   console.log(`PQ security module on ${destination}: ${state.routes[origin].ism}`);
 }
+// The site publishes the public keys for the transfer passport, which trusts each one only when it
+// matches the key in the module above. Derived from the seeds, so writing it again changes nothing.
+const pqPublicKey = (origin: ChainName, i: number) => bytesToHex(pqKeyFromSeed(hexToBytes(readSecretFile(keyFile('pq', origin, i)))).publicKey);
+writeFileSync(pqPublicKeysFile, `${JSON.stringify(Object.fromEntries(names.map((n) => [n, indexes.map((i) => pqPublicKey(n, i))])), null, 1)}\n`);
 
 // 4. Token routes, one per asset
 const side = (chain: ChainName, origin: ChainName): RouteSide => ({
@@ -195,7 +209,35 @@ for (const id of assetIds) {
   console.log(`${id} routers: sepolia ${sepolia}, qmstestnet ${qmstestnet}`);
 }
 
-// 5. Gas money. Tops up to the target, so repeating this step does not pay twice.
+// 5. Delivery fees. The routers charge from the moment their hook changes. Messages sent before
+// that are recorded, so that the relayer still delivers them without a payment.
+if (!feesDone()) {
+  const keeper = privateKeyToAccount(readSecretFile(feeKeyFile)).address;
+  const relayer = privateKeyToAccount(readSecretFile(relayerKeyFile)).address;
+  state.fees ??= {};
+  for (const n of names) {
+    const routers = assetIds.map((id) => state.bridges[id]!.routers![n]);
+    const done = await installFees({
+      chain: feeChain(n), remote: feeChain(other(n)), s: sender(chains[n].rpcUrls[0]!, account), owner, keeper, relayer, routers,
+      recorded: state.fees[n] ?? {}, save: (c) => { state.fees![n] = c; saveState(state); }, log: console.log,
+    });
+    state.fees[n] = done;
+    saveState(state);
+    console.log(`Delivery fee on ${n}: oracle ${done.oracle}, gas paymaster ${done.igp}`);
+  }
+  const unpaid: Hex[] = [];
+  for (const [origin, destination] of pairs) {
+    unpaid.push(...await unpaidMessages({
+      origin: feeChain(origin), destination: feeChain(destination), routers: assetIds.map((id) => state.bridges[id]!.routers![origin]),
+      fromBlock: BigInt(state.startBlock[origin]!), maxLogRange: 99n,
+    }));
+  }
+  state.unpaid = unpaid;
+  saveState(state);
+  console.log(`Sent before the fee and not delivered yet: ${unpaid.length} (delivered without a payment)`);
+}
+
+// 6. Gas money. Tops up to the target, so repeating this step does not pay twice.
 for (const n of names) {
   const wallet = createWalletClient({ account, transport: http(chains[n].rpcUrls[0]) });
   for (const [file, target] of fundingTargets(n)) {

@@ -1,13 +1,15 @@
-// Runs every service of the bridge: 6 validators, 6 PQ signers, the gateway and the relayer.
+// Runs every service of the bridge: 6 validators, 6 PQ signers, the gateway, the relayer and the fee keeper.
 // Restarts a service that exits. Stop it with SIGTERM or Ctrl-C.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
-import { agentConfig, relayerWhitelist } from './agents.ts';
+import { privateKeyToAccount } from 'viem/accounts';
+import { agentConfig, gasPaymentEnforcement, relayerWhitelist } from './agents.ts';
+import { startFeeKeeper } from './fees.ts';
 import { startGateway } from './gateway.ts';
 import { readSecretFile } from './keys.ts';
 import { startSigner } from './signer.ts';
 import {
-  agentBin, chains, coreAddress, dir, GATEWAY_PORT, indexes, keyFile, names, pairs, readDeployment, relayerKeyFile, THRESHOLD,
+  agentBin, chains, coreAddress, dir, feeChain, feeKeyFile, GATEWAY_PORT, indexes, keyFile, names, other, pairs, readDeployment, relayerKeyFile, THRESHOLD,
 } from './testnet.ts';
 
 const d = readDeployment();
@@ -37,6 +39,7 @@ for (const [file, rpcConsensus] of [['validator', 'quorum'], ['relayer', 'fallba
     name: n, displayName: chains[n].displayName, domain: chains[n].domain, rpcUrls: chains[n].rpcUrls, rpcConsensus, finality: chains[n].finality, symbol: chains[n].symbol,
     blockTime: chains[n].blockTime, startBlock: d.startBlock[n],
     mailbox: coreAddress(n, 'mailbox'), merkleTreeHook: coreAddress(n, 'merkleTreeHook'), validatorAnnounce: coreAddress(n, 'validatorAnnounce'),
+    interchainGasPaymaster: d.fees?.contracts[n].igp,
   }))), null, 2));
 }
 
@@ -122,11 +125,20 @@ for (const [origin] of pairs) for (const i of indexes) {
 }
 agent('relayer', 'relayer', 'relayer', {
   HYP_RELAYCHAINS: names.join(','), HYP_DB: `${run}/db-relayer`, HYP_DEFAULTSIGNER_KEY: readSecretFile(relayerKeyFile),
-  HYP_ALLOWLOCALCHECKPOINTSYNCERS: 'true', HYP_IGPINDEXINGENABLED: 'false', HYP_GASPAYMENTENFORCEMENT: '[{"type":"none"}]',
+  HYP_ALLOWLOCALCHECKPOINTSYNCERS: 'true', HYP_IGPINDEXINGENABLED: String(!!d.fees), HYP_GASPAYMENTENFORCEMENT: gasPaymentEnforcement(d.fees),
   HYP_WHITELIST: relayerWhitelist(d.bridges.flatMap((b) => pairs.map(([o, t]) => ({ origin: chains[o].domain, sender: b.routers[o], destination: chains[t].domain, recipient: b.routers[t] })))),
   HYP_METRICSPORT: String(metrics++),
 });
-log(`started: ${signers.length} PQ signers, gateway, ${children.size} agents for ${d.bridges.map((b) => b.id).join(', ')}`);
+if (d.fees) {
+  const fees = d.fees.contracts;
+  const keeper = startFeeKeeper({
+    sides: names.map((n) => ({ chain: feeChain(n), remote: feeChain(other(n)), contracts: fees[n] })),
+    account: privateKeyToAccount(readSecretFile(feeKeyFile)), log,
+    intervalMs: Number(process.env.QUORIDGE_FEE_KEEPER_SECONDS ?? 300) * 1000,
+  });
+  stops.push(keeper.stop);
+}
+log(`started: ${signers.length} PQ signers, gateway, ${children.size} agents${d.fees ? ', fee keeper' : ''} for ${d.bridges.map((b) => b.id).join(', ')}`);
 
 // Keep always-on logs from filling the disk.
 setInterval(() => {
