@@ -378,6 +378,20 @@ try {
     assert.equal(await page.evaluate(() => (document.querySelector('.pp-seal') as HTMLElement | null)?.dataset.first), '1', 'the passport started its checks again');
   });
 
+  await test('an arrival in the list opens straight as its passport, without the plain card first', a, async ({ page }) => {
+    await page.evaluate(([tx, account]) => localStorage.setItem('quoridge.transfers', JSON.stringify([{ id: tx, hash: tx, from: 'sepolia', amount: '1500000000000000000', account, sentAt: Date.now() - 60_000, result: 'arrived' }])), [arrivedThere, a]);
+    const loaded = page.waitForResponse(/\/assets\/passport-.*\.js$/, { timeout: 10_000 });
+    await page.reload();
+    await loaded; // while the page is idle, with no pointer or focus on the entry
+    await page.evaluate(() => {
+      new MutationObserver(() => { if (document.querySelector('.status h1')?.textContent === 'Transfer complete') document.body.dataset.plain = '1'; })
+        .observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    await page.locator('.transfers button', { hasText: 'Arrived' }).dispatchEvent('click');
+    await verified(page);
+    assert.equal(await page.evaluate(() => document.body.dataset.plain), undefined, 'the plain card showed before the passport');
+  });
+
   // The passport's own checks, run here against the forks, with the delivery changed in ways an attacker or a broken RPC could.
   count++;
   try {

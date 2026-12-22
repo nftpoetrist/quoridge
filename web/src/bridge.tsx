@@ -84,6 +84,15 @@ export function Bridge({ connect, noWallet }: { connect: Connect; noWallet: bool
       if (shown !== t.id || !cardInSight()) setArrival(t);
     }
   }, [transfers]);
+  // An arrived transfer in the list opens as its passport. Its code is loaded while the page is idle (or when the
+  // pointer or focus reaches the entry), so that the first click does not show the plain card for a moment.
+  const passportListed = transfers.slice(0, 3).some((t) => t.result === 'arrived');
+  useEffect(() => {
+    if (!passportListed) return;
+    if (typeof requestIdleCallback !== 'function') { const timer = setTimeout(preloadPassport, 2000); return () => clearTimeout(timer); }
+    const idle = requestIdleCallback(preloadPassport, { timeout: 3000 });
+    return () => cancelIdleCallback(idle);
+  }, [passportListed]);
   function view(t: Transfer) {
     setArrival(undefined);
     if (!busy && transfers.some((x) => x.id === t.id)) setShown(t.id);
@@ -226,7 +235,8 @@ export function Bridge({ connect, noWallet }: { connect: Connect; noWallet: bool
       {transfers.length > 0 && (
         <ul className="transfers" aria-label="Your transfers">
           {transfers.slice(0, 3).map((t) => (
-            <li key={t.id}><button type="button" disabled={!!busy} onClick={() => setShown(t.id)}>
+            <li key={t.id}><button type="button" disabled={!!busy} onClick={() => setShown(t.id)}
+              onPointerEnter={t.result === 'arrived' ? preloadPassport : undefined} onFocus={t.result === 'arrived' ? preloadPassport : undefined}>
               <span>{short(BigInt(t.amount))} {sides[t.from].symbol}</span>
               <span>{summary(t)}</span>
             </button></li>

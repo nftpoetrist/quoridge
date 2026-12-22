@@ -114,7 +114,7 @@ When a transfer arrives its card on the bridge becomes its passport, and `/passp
 - **Origin:** 8 blocks deep on Sepolia; on QMS, `finalized` as its RPC reports (not a proof).
 - **Accepted:** the Mailbox recorded the delivery and the aggregation module required all 4 of its modules.
 
-It reads the modules as they are now; had the owner replaced them since the delivery, it could not confirm the transfer. A check the network did not answer shows "Incomplete", not "Not verified". Measured: 2 ML-DSA-44 verifications take 7-16 ms and 2 ECDSA recoveries 6-18 ms in Chrome on this Mac; a changed bit in a signature, another message or keys the contract does not hold all fail. The passport code (24 KB gzip with the keys) loads only when a transfer is about to arrive. QUBO data is not shown: it does not add to the bridge's security.
+It reads the modules as they are now; had the owner replaced them since the delivery, it could not confirm the transfer. A check the network did not answer shows "Incomplete", not "Not verified". Measured: 2 ML-DSA-44 verifications take 7-16 ms and 2 ECDSA recoveries 6-18 ms in Chrome on this Mac; a changed bit in a signature, another message or keys the contract does not hold all fail. The passport code (24 KB gzip with the keys) loads only when a transfer is about to arrive, or while the page is idle when an arrived transfer is in the list, so that its card opens straight as the passport. QUBO data is not shown: it does not add to the bridge's security.
 
 ## Verified foundations
 - QMS is not in the Hyperlane registry: we deploy Hyperlane on the QMS side ourselves. It exists on Sepolia.
