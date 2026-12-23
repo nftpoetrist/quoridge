@@ -207,11 +207,15 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
   background: none;
   text-align: left;
   cursor: pointer;
+  transition: background 0.12s, box-shadow 0.12s;
 }
 .assets .icon { width: 32px; height: 32px; }
 .assets strong { font-size: 16px; }
 .end.sepolia .assets { right: auto; left: 0; }
-.assets [aria-current] { background: rgb(255 255 255 / 0.07); }
+/* The chosen asset keeps a ring, so it stays distinct from the one under the pointer. */
+.assets [aria-current] { background: rgb(255 255 255 / 0.05); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14); }
+.assets button:enabled:hover { background: rgb(255 255 255 / 0.1); }
+.assets button:focus-visible { outline: 2px solid var(--sepolia); outline-offset: -2px; }
 .assets button:disabled { opacity: 0.4; cursor: not-allowed; }
 
 .reverse {

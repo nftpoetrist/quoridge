@@ -197,6 +197,16 @@ await Promise.all([
     is('wrong asset list', String(await options.allInnerTexts().then((all) => all.map((t) => t.replace(/\s+/g, ' ')))) === 'SepoliaETH Sepolia,qQMS Quoridge QMS');
     is('wrong icons in the list', String(await page.locator('#assets-sepolia use').evaluateAll((all) => all.map((u) => u.getAttribute('href')))) === '#eth,#qqms');
     is('SepoliaETH is not marked as chosen', await options.nth(0).getAttribute('aria-current') === 'true');
+    // The entry under the pointer lights up, the chosen one too, and the chosen one keeps its ring either way.
+    const look = (n: number) => options.nth(n).evaluate((e) => new Promise<string>((done) => setTimeout(() => done(`${getComputedStyle(e).backgroundColor}|${getComputedStyle(e).boxShadow}`), 200)));
+    const [chosen, other] = [await look(0), await look(1)];
+    await options.nth(1).hover();
+    const hovered = await look(1);
+    is(`the entry under the pointer does not change: ${other} -> ${hovered}`, hovered !== other && hovered.split('|')[0] !== chosen.split('|')[0]);
+    await options.nth(0).hover();
+    const chosenHovered = await look(0);
+    is(`the chosen entry does not change under the pointer: ${chosen} -> ${chosenHovered}`, chosenHovered.split('|')[0] !== chosen.split('|')[0] && chosenHovered.split('|')[1] === chosen.split('|')[1]);
+    is('the other entry stays lit after the pointer left', (await look(1)) === other);
     // Opening one list closes the other.
     await page.locator('.end.qms .pick').click();
     is('both lists are open', await page.locator('#assets-sepolia').isHidden() && await page.locator('#assets-qms').isVisible());
