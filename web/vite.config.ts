@@ -58,9 +58,18 @@ const contentSecurityPolicy: Plugin = {
   transformIndexHtml: () => [{ tag: 'meta', attrs: { 'http-equiv': 'Content-Security-Policy', content: policy }, injectTo: 'head-prepend' }],
 };
 
+// The pages are linked as /docs and /passport, as web/serve.ts and the host serve them. The dev server
+// would answer those with the bridge, so it gets the same mapping.
+const shortPaths: Plugin = {
+  name: 'short-paths',
+  configureServer: (server) => {
+    server.middlewares.use((req, _res, next) => { req.url = req.url?.replace(/^\/(docs|passport)(?=[?#]|$)/, '/$1.html'); next(); });
+  },
+};
+
 export default defineConfig({
   resolve: { dedupe: ['viem'] }, // src/transfer.ts shares the message format with attester/
-  plugins: [react(), pages, early, contentSecurityPolicy],
+  plugins: [react(), pages, early, contentSecurityPolicy, shortPaths],
   build: { rolldownOptions: { input: ['index.html', 'docs.html', 'passport.html', '404.html'] } },
   define: { __BRIDGE__: JSON.stringify(bridge), __PASSPORT__: JSON.stringify(passport), __EXAMPLE__: JSON.stringify(example) },
   server: { host: '127.0.0.1', port: 4174, strictPort: true },

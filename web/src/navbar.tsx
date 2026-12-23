@@ -12,7 +12,7 @@ export function Navbar({ connect }: { connect: Connect }) {
     <header className="navbar">
       <a className="wordmark" href="/"><img src="/logo.svg" width="35" height="30" alt="" />Quoridge</a>
       <a className="nav-link about-link" href="#about">About</a>
-      <a className="nav-link" href="/docs.html">Docs</a>
+      <a className="nav-link" href="/docs">Docs</a>
       <Faucets />
       {address ? (
         <button type="button" className="connect account" onClick={openAccountModal} aria-label={`Wallet ${address}`}>

@@ -1,0 +1,12 @@
+# The same headers as web/serve.ts, for Cloudflare Pages. Rules apply in the order they appear, and a header set
+# by two rules is joined with a comma, so the rule for assets removes the general Cache-Control before its own.
+/*
+  X-Content-Type-Options: nosniff
+  Content-Security-Policy: frame-ancestors 'none'
+  Referrer-Policy: no-referrer
+  Cache-Control: no-cache
+
+# File names in assets/ carry a hash of their content, so a new build brings new names.
+/assets/*
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable

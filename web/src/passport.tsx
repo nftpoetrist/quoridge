@@ -152,7 +152,7 @@ export function Passport({ from, hash, children }: { from: Side; hash: Hash; chi
             <button type="button" className="text-button" onClick={copy}>{copied === 'copied' ? 'Link copied' : copied === 'refused' ? 'The browser did not allow copying' : 'Copy link'}</button>
             <button type="button" className="text-button" onClick={() => setRaw(!raw)} aria-expanded={raw}>{raw ? 'Hide the data' : 'Show the data'}</button>
             {/* What the checks rely on (public RPCs, keys that come with the site, one operator, QMS finality as reported) is in the docs. */}
-            <a className="text-button" href="/docs.html#passport">Limits</a>
+            <a className="text-button" href="/docs#passport">Limits</a>
           </div>
         )}
         {raw && delivery && (

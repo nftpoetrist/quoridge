@@ -378,7 +378,7 @@ try {
     assert.ok(text(await page.locator('.passport').innerText()).includes('0.5 QMS Arrived on QMS Testnet'));
     assert.equal(await page.locator('.submit', { hasText: 'in my wallet' }).count(), 0, 'QMS is a coin, not a token to add');
     await fitsOnScreen(page);
-    assert.equal(await page.locator('.pp-tools a', { hasText: 'Limits' }).getAttribute('href'), '/docs.html#passport');
+    assert.equal(await page.locator('.pp-tools a', { hasText: 'Limits' }).getAttribute('href'), '/docs#passport');
     assert.equal(await coins(qms, q) - before, parseEther('0.5'));
     assert.equal(vaultBefore - await coins(qms, qmsRoute.qmstestnet), parseEther('0.5'), 'not paid out of the vault');
   });
