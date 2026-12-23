@@ -74,6 +74,8 @@ node web/serve.ts           # http://localhost:4173, reachable from this compute
 (cd web && npm run dev)     # while developing: http://localhost:4174
 ```
 
+The site is hosted on Cloudflare Pages at https://quoridge.pages.dev. A new version goes up from a build with `npx wrangler@4.177.0 pages deploy web/dist --project-name quoridge --branch main`; `web/public/_headers` gives it the same headers as `serve.ts`.
+
 The site sends SepoliaETH (as qETH) and QMS (as qQMS) between the two networks and back, and follows each transfer. Once a transfer arrives, its transfer passport checks its signatures again in the browser; `/passport` shows it for anyone with the link. It needs the deployment in `.local/testnet`. The font is Instrument Sans (SIL OFL 1.1, `web/public/fonts/LICENSE.txt`).
 
 ## Real testnets
