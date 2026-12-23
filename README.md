@@ -19,7 +19,7 @@ An asset is locked on its own chain and the same amount is minted on the other o
 
 The sender pays two fees, both in the coin of the chain they send from: the network fee of their own transaction and a delivery fee for the delivery on the other chain. The delivery fee goes through Hyperlane's Interchain Gas Paymaster at a fixed rate of 1 SepoliaETH = 1 QMS, and the relayer only delivers transfers that paid it.
 
-All ten transfers made on the two testnets up to 20 December 2026 were delivered. A transfer takes about two minutes to QMS Testnet and 32 to 85 seconds back to Sepolia.
+All 42 transfers made on the two testnets from 20 to 22 December 2026 were delivered. A transfer takes about two minutes to QMS Testnet and 30 seconds to two minutes back to Sepolia.
 
 ## Documentation
 

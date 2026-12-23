@@ -15,8 +15,8 @@
   <link rel="stylesheet" href="/src/docs.css">
   <script type="module" src="/src/docs.ts"></script>
 </head>
-<!-- The text is plain HTML and needs no script. The figures come from docs/ARCHITECTURE.md and from the
-     ten real transfers, read from both chains on 20 December 2026. The addresses are filled in by pages.ts. -->
+<!-- The text is plain HTML and needs no script. The figures come from docs/ARCHITECTURE.md and from all
+     42 real transfers, read from both chains on 23 December 2026. The addresses are filled in by pages.ts. -->
 <body class="docs">
   <!-- part: symbols -->
 
@@ -71,7 +71,7 @@
         </ol>
         <dl class="facts-list">
           <div><dt>Sepolia to QMS Testnet</dt><dd>About 2 minutes</dd></div>
-          <div><dt>QMS Testnet to Sepolia</dt><dd>30 to 90 seconds</dd></div>
+          <div><dt>QMS Testnet to Sepolia</dt><dd>30 seconds to 2 minutes</dd></div>
           <div><dt>Fees</dt><dd><!-- if fees -->A network fee and a delivery fee, both in the coin of the network you send from<!-- else -->The network fee only<!-- end --></dd></div>
           <div><dt>Wallets</dt><dd>Browser extensions, tested with MetaMask in Chrome</dd></div>
           <div><dt>Not supported yet</dt><dd>WalletConnect and smart contract wallets</dd></div>
@@ -194,7 +194,7 @@
         <h2>Trust model</h2>
         <p>A user of the bridge relies on the following parties.</p>
         <dl class="facts-list wide">
-          <div><dt>Signers</dt><dd>Two ECDSA and two ML-DSA-44 keys together can approve any message, within the daily limit. One operator currently runs all six signers.</dd></div>
+          <div><dt>Signers</dt><dd>Each direction has three ECDSA and three ML-DSA-44 signers. Two of each together can approve any message in that direction, within the daily limit. One operator currently runs all twelve.</dd></div>
           <div><dt>Owner</dt><dd>Can upgrade the contracts, replace the checks, change the limits and use the emergency stop. The owner is a single ECDSA account.</dd></div>
           <div><dt>Relayer</dt><dd>Delivers messages and pays for the gas<!-- if fees -->, which the delivery fees pay back<!-- end -->. It can delay a transfer but cannot change one.</dd></div>
           <!-- if fees --><div><dt>Fee keeper</dt><dd>Sets the gas price that delivery fees are based on. A wrong price makes fees too high or too low. It cannot move assets or change a transfer.</dd></div><!-- end -->
@@ -211,6 +211,7 @@
           <div><dt>One source for QMS</dt><dd>If the public RPC of QMS Testnet returned false data, both groups of signers would be misled. A dedicated QMS node and verified finalization proofs would remove this dependency.</dd></div>
           <div><dt>Short wait on Sepolia</dt><dd>Eight blocks are faster than full finality. A deeper reorganization could leave minted tokens without backing. The daily limit bounds the loss.</dd></div>
           <div><dt>Testnet resets</dt><dd>QMS Testnet can be reset at any time. qETH would disappear, while the SepoliaETH behind it stays locked. The QMS in its vault would disappear too, and the qQMS on Sepolia would be left without backing.</dd></div>
+          <div><dt>Missed transfers</dt><dd>If the RPCs agree on incomplete data, or a block is reorganized after the post-quantum signers have read it, a transfer can be left unsigned. It is not lost, but it waits for the operator: there is no automatic recovery.</dd></div>
           <div><dt>One machine</dt><dd>The signers and the relayer share one computer. An outage delays transfers but does not lose them.</dd></div>
         </dl>
       </section>
@@ -239,22 +240,22 @@
 
       <section id="measurements">
         <h2>Measurements</h2>
-        <p>Taken from the ten transfers between the two testnets up to 20 December 2026. All ten were delivered.</p>
+        <p>Taken from all 42 transfers between the two testnets from 20 to 22 December 2026, read from both chains. All 42 were delivered.</p>
         <div class="table">
           <table>
             <thead><tr><td></td><th scope="col">To QMS Testnet</th><th scope="col">To Sepolia</th></tr></thead>
             <tbody>
-              <tr><th scope="row">Time, block to block</th><td>107 to 131 s</td><td>32 to 85 s</td></tr>
-              <tr><th scope="row">Gas to send ETH</th><td>296,810</td><td>169,378 to 174,166</td></tr>
-              <tr><th scope="row">Gas to deliver</th><td>2.81M to 2.85M</td><td>3.01M to 3.21M</td></tr>
+              <tr><th scope="row">Time, block to block</th><td>95 to 167 s</td><td>30 to 112 s</td></tr>
+              <tr><th scope="row">Gas to send</th><td>381,167 to 488,826</td><td>236,485 to 275,290</td></tr>
+              <tr><th scope="row">Gas to deliver</th><td>2.81M to 2.85M</td><td>3.00M to 3.21M</td></tr>
               <tr><th scope="row">One ML-DSA-44 verification</th><td>1,339,552 gas</td><td>1,335,318 gas</td></tr>
             </tbody>
           </table>
         </div>
-        <p>The times to QMS Testnet leave out the first transfer, which waited for full finality on Sepolia and took 926 seconds. The cost of one verification was simulated on each live network.</p>
+        <p>The times to QMS Testnet leave out the first transfer, which waited for full finality on Sepolia and took 926 seconds. The gas to send includes paying the delivery fee. It covers the 30 transfers of SepoliaETH, qETH, QMS and qQMS made since the fee was introduced on 21 December 2026. The cost of one verification was simulated on each live network.</p>
       </section>
 
-      <p class="updated">Last updated 22 December 2026</p>
+      <p class="updated">Last updated 23 December 2026</p>
     </main>
   </div>
 

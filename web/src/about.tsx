@@ -32,7 +32,7 @@ const CHECKS = [
 ];
 
 const LIMITS = [
-  ['One operator runs all six signers', 'Independent signers'],
+  ['One operator runs all twelve signers', 'Independent signers'],
   ['QMS is read through one public RPC', 'A dedicated QMS node and verified finalization proofs'],
   ['The ML-DSA-44 verifier is unaudited research code', 'An independent audit'],
   ['Wallets and the owner key sign with ECDSA only', 'Post-quantum accounts on both chains'],

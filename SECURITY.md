@@ -8,7 +8,7 @@ The destination chain requires at least two of three ECDSA signatures, at least 
 
 ## What users have to trust
 
-- **The operator.** One operator runs all six signers. Two keys of each kind can approve any message, within the daily limit.
+- **The operator.** One operator runs all twelve signers: three ECDSA and three ML-DSA-44 for each direction. Two keys of each kind can approve any message in their direction, within the daily limit.
 - **The owner.** A single ECDSA account can upgrade the contracts and change the checks.
 - **The public RPC of QMS Testnet.** It is the only source the signers have for that chain. On Sepolia, two of three providers must agree.
 - **The ML-DSA-44 verifier.** It is unaudited research code.
