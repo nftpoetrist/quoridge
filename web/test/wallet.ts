@@ -18,6 +18,8 @@ interface Options {
   chain?: string; known?: string[]; kind?: 'eip6963' | 'legacy' | 'two' | 'none';
   /** Broken RPC hosts. */
   down?: RegExp;
+  /** The network, which the test can change while it runs: how long the n-th answer takes, and whether any comes. */
+  net?: { delay: (n: number) => number; off?: boolean };
   /** The test presses Bridge, so the wallet is asked to send (and refuses). */
   sends?: boolean;
 }
@@ -73,18 +75,21 @@ const server = spawn(process.execPath, [new URL('../serve.ts', import.meta.url).
 await new Promise((resolve) => server.stdout.once('data', resolve));
 
 async function test(name: string, options: Options, run: (page: Page, is: (what: string, ok: unknown) => void, context: BrowserContext) => Promise<void>) {
+  if (process.env.ONLY && !new RegExp(process.env.ONLY).test(name)) return; // ONLY='balance|docs' npm test
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const problems: string[] = [];
   const is = (what: string, ok: unknown) => { if (!ok) problems.push(what); };
   const hosts = new Set<string>();
+  let answered = 0;
   page.on('request', (request) => { if (request.url().startsWith('http')) hosts.add(new URL(request.url()).hostname); });
   page.on('pageerror', (error) => problems.push(`page error: ${error.message}`));
-  page.on('console', (message) => { if (message.type() === 'error' && !options.down) problems.push(`console: ${message.text()}`); });
+  page.on('console', (message) => { if (message.type() === 'error' && !options.down && !options.net) problems.push(`console: ${message.text()}`); });
   await context.route((target) => target.hostname !== 'localhost', async (route) => {
     const host = new URL(route.request().url()).hostname;
-    if (options.down?.test(host)) return route.abort();
+    if (options.down?.test(host) || options.net?.off) return route.abort();
+    if (options.net) await new Promise((done) => setTimeout(done, options.net!.delay(answered++)));
     const body = route.request().postDataJSON();
     const qms = host.includes('qms');
     await route.fulfill({ json: Array.isArray(body) ? body.map((b) => answer(b, qms)) : answer(body, qms), headers: { 'access-control-allow-origin': '*' } });
@@ -117,6 +122,8 @@ async function connect(page: Page, wallet = 'Fake One') {
   await page.getByRole('dialog').getByText(wallet).first().click();
 }
 
+const outage: NonNullable<Options['net']> = { delay: () => 20 };
+const cut: NonNullable<Options['net']> = { delay: () => 20 };
 await Promise.all([
   test('no wallet: says so and opens no window', { kind: 'none' }, async (page, is) => {
     await page.locator('.connect').click();
@@ -330,6 +337,67 @@ await Promise.all([
   test('one dead Sepolia RPC does not hide the balance', { down: /publicnode/ }, async (page) => {
     await connect(page);
     await balance(page, '1.23456');
+  }),
+  test('the balance line stands still: Max keeps its place and a known balance never blinks', { net: { delay: (n) => [60, 700, 250, 1100, 120, 450][n % 6]! } }, async (page, is) => {
+    // Writes down every state of the line that was on the screen, once per frame.
+    const watch = () => page.evaluate(() => {
+      const w = window as any;
+      w.seen = [];
+      const look = () => {
+        const line = document.querySelector('.balance'), max = line?.querySelector('button');
+        if (line) {
+          const state = `${line.firstChild!.textContent === 'Balance ' ? line.textContent!.replace('Max', '') : line.firstChild!.textContent} | Max ${max ? `at ${Math.round(max.getBoundingClientRect().left)}${max.disabled ? ' waiting' : ''}` : 'missing'}`;
+          if (w.seen.at(-1) !== state) w.seen.push(state);
+        }
+        w.frame = requestAnimationFrame(look);
+      };
+      cancelAnimationFrame(w.frame);
+      look();
+    });
+    const seen = (): Promise<string[]> => page.evaluate(() => (window as any).seen);
+    const max = page.locator('.balance button:enabled');
+    /** The tab was in the background for a while, and is opened again. */
+    const comeBack = (seconds: number) => page.evaluate((ms) => { const now = Date.now; Date.now = () => now() + ms; document.dispatchEvent(new Event('visibilitychange', { bubbles: true })); }, seconds * 1000);
+    await connect(page);
+    await page.locator('.balance').waitFor();
+    await watch();
+    await max.waitFor();
+    await page.waitForTimeout(500);
+    const first = await seen();
+    is(`Max was not there from the start or moved: ${first.join(', ')}`, new Set(first.map((s) => s.match(/Max (at \d+|missing)/)![1])).size === 1 && !first[0]!.includes('missing'));
+    is(`it took more than two steps: ${first.join(', ')}`, first.length <= 3);
+    await watch();
+    await comeBack(3600);
+    await page.waitForTimeout(4000);
+    is(`it changed when the tab came back: ${(await seen()).join(', ')}`, (await seen()).length === 1);
+  }),
+  test('a short outage does not hide the balance, a long one does', { net: outage }, async (page, is) => {
+    const wentBy = (seconds: number) => page.evaluate((ms) => { const now = Date.now; Date.now = () => now() + ms; document.dispatchEvent(new Event('visibilitychange', { bubbles: true })); }, seconds * 1000);
+    await connect(page);
+    await balance(page, 'Balance 1.23456');
+    await page.locator('.balance button:enabled').waitFor();
+    outage.off = true;
+    await wentBy(20);
+    await page.waitForTimeout(12_000); // all retries have failed
+    is(`the balance went away: ${await page.locator('.balance').textContent()}`, (await page.locator('.balance').textContent()) === 'Balance 1.23456Max');
+    await wentBy(120);
+    await page.locator('.balance', { hasText: 'Balance unavailable' }).waitFor({ timeout: 25_000 });
+    is('Max can be pressed without a balance', !await page.locator('.balance button:enabled').count());
+    outage.off = false;
+    await wentBy(20);
+    await balance(page, 'Balance 1.23456');
+  }),
+  test('without a connection the last balance does not stay for good', { net: cut }, async (page, is) => {
+    await connect(page);
+    await balance(page, 'Balance 1.23456');
+    cut.off = true;
+    await page.context().setOffline(true);
+    await page.evaluate(() => { const now = Date.now; Date.now = () => now() + 120_000; document.dispatchEvent(new Event('visibilitychange', { bubbles: true })); });
+    await page.locator('.balance', { hasText: 'Balance unavailable' }).waitFor({ timeout: 25_000 });
+    is('Max can be pressed without a balance', !await page.locator('.balance button:enabled').count());
+    cut.off = false;
+    await page.context().setOffline(false);
+    await balance(page, 'Balance 1.23456');
   }),
   test('a balance that cannot be read is not shown as zero', { down: /./ }, async (page) => {
     page.setDefaultTimeout(45_000);

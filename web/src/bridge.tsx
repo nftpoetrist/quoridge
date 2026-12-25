@@ -28,36 +28,73 @@ function explain(error: unknown, fallback: string) {
   return fallback;
 }
 
+const EVERY = 15_000; // how often everything is read again, ms
+const KEPT = 60_000; // how long the last reading stays on the screen while newer ones fail, ms
+
+// Without a connection a reading has to fail like any other, not wait in silence, or the last one would stay for good.
+const live = { refetchInterval: EVERY, networkMode: 'always', refetchOnReconnect: true } as const;
+
+// What is read, always under a key that starts with what it is, then the asset and the side, so that one asset
+// never shows another's numbers.
+const modulesOf = (asset: AssetId, from: Side) => ({ queryKey: ['modules', asset, from], queryFn: () => findModules(asset, from), retry: 3, staleTime: Infinity });
+const roomOf = (asset: AssetId, from: Side, modules: Modules | undefined) => ({ queryKey: ['room', asset, from, modules], queryFn: () => readRoom(from, modules!), retry: 3 });
+const balancesOf = (asset: AssetId, from: Side, address: Address | undefined) => ({ queryKey: ['balances', asset, from, address], queryFn: () => readBalances(asset, from, address!), retry: 3 });
+const feeOf = (asset: AssetId, from: Side, address: Address | undefined) => ({ queryKey: ['fee', asset, from, address], queryFn: () => readFee(asset, from, address!), retry: 1 });
+
+/**
+ * What a reading shows. A value that comes onto the screen has to be new: after reversing, choosing another asset or
+ * closing a transfer, one from before is not shown and "…" stands there until it has been read again.
+ * A value that is on the screen stays while it is read again, or it would blink every time an answer is slow, the
+ * tab comes back or one reading fails. It goes once readings have failed for a while. Nothing is sent on the
+ * strength of it: everything is read again right before.
+ */
+function useSteady<T>(query: { isError: boolean; data: T | undefined; dataUpdatedAt: number; errorUpdatedAt: number }, key: string | undefined) {
+  const shown = useRef<string>(undefined);
+  // The time of the last failure is part of this so that every new failure renders, and so checks, again.
+  const age = Math.max(Date.now(), query.errorUpdatedAt) - query.dataUpdatedAt;
+  const fresh = !query.isError && age <= EVERY + 5_000;
+  const stays = !!key && shown.current === key && !(query.isError && age > KEPT);
+  const value = fresh || stays ? query.data : undefined;
+  shown.current = value === undefined ? undefined : key;
+  return value;
+}
+
 /**
  * Everything the form needs to know about sending this asset from this side, read through our own RPCs on whatever
- * network the wallet is. Every key starts with what it reads, then the asset and the side, so that one asset never
- * shows another's numbers.
+ * network the wallet is. onScreen: whether the form is what the card shows.
  */
-function useBridgeState(asset: AssetId, from: Side) {
+function useBridgeState(asset: AssetId, from: Side, onScreen: boolean) {
   const { address } = useAccount();
   const queries = useQueryClient();
-  const refetchInterval = 15_000;
   const deployed = !!routerOf(asset, from);
-  const modules = useQuery({
-    queryKey: ['modules', asset, from], queryFn: () => findModules(asset, from), enabled: deployed, staleTime: Infinity,
-    refetchInterval: ({ state }) => (state.status === 'error' ? refetchInterval : false),
-  });
-  const room = useQuery({ queryKey: ['room', asset, from, modules.data], queryFn: () => readRoom(from, modules.data!), enabled: !!modules.data, refetchInterval });
-  const balances = useQuery({ queryKey: ['balances', asset, from, address], queryFn: () => readBalances(asset, from, address!), enabled: !!address && deployed, refetchInterval });
-  const funded = !!balances.data && balances.data.token > 0n && balances.data.coins > 0n;
-  const fee = useQuery({ queryKey: ['fee', asset, from, address], queryFn: () => readFee(asset, from, address!), enabled: funded, refetchInterval, retry: 1 });
-  // An old value is not shown: not once a later read failed, nor when it is older than the polling explains, as when the
-  // other direction comes back after a while or the tab was in the background. "…" is shown until it has been read again.
-  const fresh = <T,>(query: { isError: boolean; data: T | undefined; dataUpdatedAt: number }) =>
-    (query.isError || Date.now() - query.dataUpdatedAt > refetchInterval + 5_000 ? undefined : query.data);
+  const modules = useQuery({ ...modulesOf(asset, from), enabled: deployed, refetchInterval: ({ state }) => (state.status === 'error' ? EVERY : false) });
+  const rooms = useQuery({ ...roomOf(asset, from, modules.data), enabled: !!modules.data, ...live });
+  const held = useQuery({ ...balancesOf(asset, from, address), enabled: !!address && deployed, ...live });
+  const funded = !!held.data && held.data.token > 0n && held.data.coins > 0n;
+  const fees = useQuery({ ...feeOf(asset, from, address), enabled: funded, ...live });
+  const key = onScreen ? `${asset} ${from} ${address}` : undefined;
+  const room = useSteady(rooms, key), balances = useSteady(held, key), fee = useSteady(fees, key);
   return {
-    modules: modules.data, room: fresh(room), balances: fresh(balances), fee: fresh(fee)?.fee, likelyFee: fresh(fee)?.likely, delivery: fresh(fee)?.delivery,
-    balanceFailed: balances.isError || !deployed, bridgeFailed: modules.isError || room.isError || !deployed,
+    modules: modules.data, room, balances, fee: fee?.fee, likelyFee: fee?.likely, delivery: fee?.delivery,
+    balanceFailed: !deployed || (held.isError && !balances), bridgeFailed: !deployed || modules.isError || (rooms.isError && !room),
     // Balances are read again on both sides and for every asset, also those not on screen, so that reversing or
     // choosing another asset shows the new value at once.
     refresh: () => { for (const key of ['modules', 'room', 'balances']) void queries.invalidateQueries({ queryKey: [key], refetchType: key === 'balances' ? 'all' : 'active' }); },
     // Every asset: the fees of any transfer are paid in the network's own coin, which is also an asset on its home side.
     reread: () => { for (const key of ['balances', 'room', 'fee']) void queries.invalidateQueries({ queryKey: [key] }); },
+    // Reads another asset or side as soon as the pointer or the focus reaches the button for it, so that its numbers are
+    // there when it is pressed. What was read a moment ago is not read again, and a failure shows once it is chosen.
+    prepare: async (asset: AssetId, from: Side) => {
+      if (!routerOf(asset, from)) return;
+      const staleTime = EVERY / 2;
+      try {
+        await Promise.all([
+          queries.fetchQuery(modulesOf(asset, from)).then((found) => queries.prefetchQuery({ ...roomOf(asset, from, found), staleTime })),
+          address && queries.fetchQuery({ ...balancesOf(asset, from, address), staleTime })
+            .then(({ token, coins }) => (token && coins ? queries.prefetchQuery({ ...feeOf(asset, from, address), staleTime }) : undefined)),
+        ]);
+      } catch { /* shown by the form, if it is still so then */ }
+    },
   };
 }
 
@@ -72,7 +109,8 @@ export function Bridge({ connect, noWallet }: { connect: Connect; noWallet: bool
   const { address, chainId, status } = useAccount();
   const { openConnectModal } = useConnectModal();
   const { switchChainAsync } = useSwitchChain();
-  const { modules, room, balances, fee, likelyFee, delivery, balanceFailed, bridgeFailed, refresh, reread } = useBridgeState(asset, from);
+  const open = transfers.find((t) => t.id === shown);
+  const { modules, room, balances, fee, likelyFee, delivery, balanceFailed, bridgeFailed, refresh, reread, prepare } = useBridgeState(asset, from, !open);
 
   const source = chainOf[from];
   const sent = symbol(asset, from), received = symbol(asset, other(from));
@@ -199,7 +237,6 @@ export function Bridge({ connect, noWallet }: { connect: Connect; noWallet: bool
     if (/^\d*\.?\d{0,18}$/.test(next)) setText(next);
   }
 
-  const open = transfers.find((t) => t.id === shown);
   if (open) return <>{toast}<Status key={open.id} transfer={open} close={() => { setShown(undefined); reread(); }} /></>;
 
   return (
@@ -209,13 +246,14 @@ export function Bridge({ connect, noWallet }: { connect: Connect; noWallet: bool
       <div className="route">
         <div className="end sepolia">
           <span className="role">{from === 'sepolia' ? 'From' : 'To'}</span>
-          <AssetPicker side="sepolia" asset={asset} choose={setAsset} disabled={!!busy} />
+          <AssetPicker side="sepolia" asset={asset} choose={setAsset} prepare={(option) => void prepare(option, from)} disabled={!!busy} />
         </div>
         <div className="end qms">
           <span className="role">{from === 'qms' ? 'From' : 'To'}</span>
-          <AssetPicker side="qms" asset={asset} choose={setAsset} disabled={!!busy} />
+          <AssetPicker side="qms" asset={asset} choose={setAsset} prepare={(option) => void prepare(option, from)} disabled={!!busy} />
         </div>
-        <button type="button" className="reverse" aria-label="Reverse direction" disabled={!!busy} onClick={() => setFrom(other(from))}>
+        <button type="button" className="reverse" aria-label="Reverse direction" disabled={!!busy} onClick={() => setFrom(other(from))}
+          onPointerEnter={() => void prepare(asset, other(from))} onFocus={() => void prepare(asset, other(from))}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 10h13m0 0L11 4.5M16.5 10 11 15.5" /></svg>
         </button>
       </div>
@@ -225,8 +263,9 @@ export function Bridge({ connect, noWallet }: { connect: Connect; noWallet: bool
           <label htmlFor="amount">Amount</label>
           {address && (
             <span className="balance">
-              {balanceFailed ? 'Balance unavailable' : balances ? `Balance ${short(balances.token)}` : 'Balance …'}
-              {max > 0n && <button type="button" className="text-button" disabled={!!busy} onClick={() => setText(formatUnits(max, 18))}>Max</button>}
+              {balanceFailed ? 'Balance unavailable' : <>Balance {balances ? <b key="known">{short(balances.token)}</b> : <b key="reading" className="reading">…</b>}</>}
+              {/* Always there, so that nothing moves when the last number it needs has been read. */}
+              <button type="button" className="text-button" disabled={max <= 0n || !!busy} onClick={() => setText(formatUnits(max, 18))}>Max</button>
             </span>
           )}
         </div>
@@ -277,7 +316,7 @@ const Icon = ({ id }: { id: string }) => <svg className="icon" aria-hidden="true
  * The assets as they are called on one network: SepoliaETH and qQMS on Sepolia, qETH and QMS on QMS Testnet. Each
  * entry is one pair, so choosing at one end also sets the other. One that is not deployed stays disabled.
  */
-function AssetPicker({ side, asset, choose, disabled }: { side: Side; asset: AssetId; choose: (asset: AssetId) => void; disabled: boolean }) {
+function AssetPicker({ side, asset, choose, prepare, disabled }: { side: Side; asset: AssetId; choose: (asset: AssetId) => void; prepare: (asset: AssetId) => void; disabled: boolean }) {
   const { open, toggle, close, button, list } = useMenu();
   const network = chainOf[side].name, id = `assets-${side}`;
   // The icon stands on the outer edge of the card: left on Sepolia, right on QMS Testnet.
@@ -290,7 +329,8 @@ function AssetPicker({ side, asset, choose, disabled }: { side: Side; asset: Ass
       </button>
       <ul className="assets" id={id} ref={list} aria-label={`Asset on ${network}`} hidden={!open}>
         {offered.map((option) => (
-          <li key={option}><button type="button" aria-current={option === asset ? 'true' : undefined} disabled={!available.includes(option)} onClick={() => { choose(option); close(); }}>
+          <li key={option}><button type="button" aria-current={option === asset ? 'true' : undefined} disabled={!available.includes(option)} onClick={() => { choose(option); close(); }}
+            onPointerEnter={() => prepare(option)} onFocus={() => prepare(option)}>
             <Icon id={icon(option, side)} />
             <span className="name"><strong>{symbol(option, side)}</strong> {title(option, side)}</span>
           </button></li>

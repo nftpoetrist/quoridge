@@ -283,6 +283,14 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
 .submit:disabled { background: #2a2447; color: #b9b5d4; cursor: not-allowed; }
 
 .text-button { margin-left: 8px; padding: 0; border: 0; border-radius: 4px; background: none; color: #a794ff; font-weight: 600; line-height: 1; cursor: pointer; }
+/* The number grows to the left, so Max never moves. While a number is read, a quiet bar keeps its place;
+   it waits a moment, so that a quick answer shows no bar at all. */
+.balance { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.balance b { display: inline-block; color: #d5d2ea; font-weight: 500; text-align: right; animation: balance-in 0.2s both; }
+.balance .reading { width: calc(3.87em - 4px); margin-left: 4px; border-radius: 5px; background: rgb(255 255 255 / 0.09); color: transparent; animation-delay: 0.15s; user-select: none; }
+/* Easier to hit than its three letters, without taking more room. */
+.balance .text-button { margin: -10px -8px -10px 0; padding: 10px 8px; transition: color 0.2s, opacity 0.2s; }
+@keyframes balance-in { from { opacity: 0; } }
 .text-button:hover:enabled { color: var(--text); }
 .text-button:disabled { opacity: 0.5; cursor: not-allowed; }
 
@@ -542,7 +550,8 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
   .checks strong { font-size: 15px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .amount, .reverse, .reverse svg, .pick::after, .chevron { transition: none; }
+  .balance b { animation: none; }
+  .balance .text-button, .amount, .reverse, .reverse svg, .pick::after, .chevron { transition: none; }
   .pp-toast, .pp-mark .pp-ring, .pp-mark .pp-tick { animation: none !important; }
   .pp-mark.ok .pp-tick { stroke-dashoffset: 0; }
 }
