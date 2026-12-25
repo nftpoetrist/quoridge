@@ -1,0 +1,42 @@
+@font-face { font-family: "Instrument Sans"; font-weight: 400 700; src: url("/fonts/instrument-sans-latin.woff2") format("woff2"); }
+:root { --blue: #46a6ff; --violet: #7a5cff; --light: #a794ff; --text: #f4f3fb; --muted: #a5a2c2; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { width: 1920px; height: 1080px; overflow: hidden; background: #0c091a; color: var(--text); font-family: "Instrument Sans"; -webkit-font-smoothing: antialiased; }
+#scene { position: absolute; inset: 0; width: 1920px; height: 1080px; }
+#hud { position: absolute; inset: 0; }
+#hud > * { position: absolute; left: 0; top: 0; will-change: transform, opacity; }
+.line { display: block; white-space: nowrap; }
+.w { display: inline-block; white-space: pre; }
+em { font-style: normal; color: var(--light); }
+.big { width: 1920px; text-align: center; font-size: 104px; font-weight: 600; letter-spacing: -0.045em; line-height: 1.08; }
+.mid { font-size: 58px; font-weight: 600; letter-spacing: -0.04em; line-height: 1.08; }
+.sub { font-size: 25px; font-weight: 450; letter-spacing: -0.008em; line-height: 1.42; color: #bcb9d6; }
+.centre { width: 1920px; text-align: center; }
+.logo { display: flex; align-items: center; gap: 30px; font-size: 118px; font-weight: 650; letter-spacing: -0.02em; transform-origin: 0 0; white-space: nowrap; }
+.logo img { width: 117px; height: 102px; } .logo span { transform-origin: 0 50%; }
+.url { padding: 21px 44px 23px; border-radius: 24px; background: var(--violet); font-size: 44px; font-weight: 600; letter-spacing: -0.02em; line-height: 1; box-shadow: 0 18px 60px rgb(60 30 200 / 0.35); }
+
+/* The steps along the top. */
+.rail { display: flex; width: 1180px; height: 62px; margin-left: 370px; padding: 6px; gap: 4px; border: 1px solid rgb(255 255 255 / 0.09); border-radius: 20px; background: rgb(21 17 42 / 0.78); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 16px 40px rgb(4 2 12 / 0.45); }
+.step { position: relative; flex: 1; display: flex; align-items: center; justify-content: center; gap: 11px; overflow: hidden; border-radius: 14px; font-size: 21px; font-weight: 600; letter-spacing: -0.01em; }
+.step i { position: absolute; inset: 0; transform-origin: 0 50%; background: linear-gradient(to right, rgb(122 92 255 / 0.30), rgb(122 92 255 / 0.62)); }
+.step b { position: relative; display: grid; place-items: center; width: 27px; height: 27px; border-radius: 50%; font-size: 15px; font-weight: 650; }
+.step span { position: relative; }
+
+/* A label with a thin line to the thing it is about. */
+.note { padding: 15px 20px 16px; border: 1px solid rgb(255 255 255 / 0.1); border-radius: 16px; background: rgb(25 20 50 / 0.88); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.07), 0 18px 44px rgb(4 2 12 / 0.5); white-space: nowrap; }
+.note strong { display: block; font-size: 25px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; }
+.note span { display: block; margin-top: 2px; color: var(--muted); font-size: 19px; line-height: 1.35; }
+.note.tag { padding: 11px 17px 12px; } .note.tag strong { font-size: 22px; } .note.tag span { font-size: 17px; }
+.note .dots { display: flex; gap: 8px; margin: 0 0 9px; } .note .dots u { width: 13px; height: 13px; border-radius: 50%; border: 2px solid currentColor; }
+svg.wires { width: 1920px; height: 1080px; overflow: visible; }
+.clock { display: flex; align-items: baseline; gap: 12px; font-variant-numeric: tabular-nums; }
+.clock strong { font-size: 92px; font-weight: 550; letter-spacing: -0.05em; line-height: 0.9; } .clock span { color: var(--muted); font-size: 25px; font-weight: 500; }
+.small { color: #b9b6d3; font-size: 20px; text-shadow: 0 0 14px rgb(8 6 20 / 0.9); letter-spacing: 0; white-space: nowrap; }
+.pairs { display: grid; gap: 16px; width: 1920px; justify-content: center; }
+.result { text-align: center; white-space: nowrap; } .result strong { display: block; font-size: 58px; font-weight: 600; letter-spacing: -0.045em; line-height: 1; font-variant-numeric: tabular-nums; } .result span { display: block; margin-top: 9px; color: #bcb9d6; font-size: 23px; }
+.pair { display: flex; align-items: center; gap: 16px; padding: 17px 26px 17px 20px; justify-content: center; border: 1px solid rgb(255 255 255 / 0.1); border-radius: 18px; background: rgb(25 20 50 / 0.88); font-size: 29px; font-weight: 600; letter-spacing: -0.02em; }
+.pair svg { width: 42px; height: 42px; } .pair .way { width: 30px; height: 30px; }
+.live { width: 432px; height: 306px; }
+.checks { display: grid; gap: 15px; font-size: 24px; font-weight: 550; letter-spacing: -0.012em; }
+.checks div { display: flex; align-items: center; gap: 14px; white-space: nowrap; } .checks svg { width: 27px; height: 27px; } .checks path { fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 14; }

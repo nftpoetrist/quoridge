@@ -1,0 +1,5 @@
+# Made by src/record.ts, src/music.py and src/build.ts
+.cache/
+footage/
+audio/
+node_modules/
