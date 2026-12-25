@@ -93,4 +93,4 @@ Give the rehearsal a folder with a checkout of the version that is live (with `c
 
 ## License
 
-[MIT](LICENSE). Third-party code keeps its own license: the ML-DSA-44 verifier by Fireblocks (MIT), forge-std (MIT or Apache 2.0) and the font Instrument Sans (SIL OFL 1.1).
+[MIT](LICENSE). Third-party code keeps its own license: the ML-DSA-44 verifier by Fireblocks (MIT), forge-std (MIT or Apache 2.0) and the font Instrument Sans (SIL OFL 1.1). The QMS mark belongs to QMS and is not covered by this license.
