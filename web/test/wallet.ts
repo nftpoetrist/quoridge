@@ -457,6 +457,36 @@ await Promise.all([
     await direct.goto(`${url}#about`);
     await direct.waitForFunction(() => Math.abs(document.getElementById('about')!.getBoundingClientRect().top) < 2);
   }),
+  test('the pictures of About move only on the screen, stop with their button, and stand still with reduced motion', {}, async (page, is) => {
+    const ids = ['path', 'checks', 'cost', 'limits'];
+    const card = (id: string) => page.locator(`section:has(#about-${id}) .film`);
+    const picture = (id: string) => card(id).locator('canvas').evaluate((canvas: HTMLCanvasElement) => canvas.toDataURL());
+    const moves = async (id: string) => { const before = await picture(id); await page.waitForTimeout(500); return before !== await picture(id); };
+    // The scenes have quiet moments of up to three seconds.
+    const goes = async (id: string) => { for (let i = 0; i < 8; i++) if (await moves(id)) return true; return false; };
+    const show = async (id: string) => { await card(id).evaluate((e) => e.scrollIntoView({ block: 'center', behavior: 'instant' })); await page.waitForTimeout(300); };
+    for (const id of ids) {
+      await show(id);
+      is(`${id} does not move`, await goes(id));
+      is(`${id} is described nowhere`, ((await card(id).locator('canvas').getAttribute('aria-label')) ?? '').length > 80);
+      const others = ids.filter((other) => other !== id);
+      is(`more than ${id} moves`, !(await Promise.all(others.map(moves))).some(Boolean));
+      await card(id).getByRole('button', { name: 'Pause' }).click();
+      is(`${id} cannot be stopped`, !await moves(id));
+      await card(id).getByRole('button', { name: 'Play' }).click();
+      is(`${id} does not go on`, await goes(id));
+    }
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.reload();
+    for (const id of ids) {
+      await show(id);
+      is(`${id} moves with reduced motion`, !await moves(id));
+      is(`${id} is empty with reduced motion`, await card(id).locator('canvas').evaluate((canvas: HTMLCanvasElement) => canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data.some((value) => value > 0)));
+      await shot(page, `about-${id}`);
+      await card(id).getByRole('button', { name: 'Play' }).click();
+      is(`${id} cannot be started with reduced motion`, await goes(id));
+    }
+  }),
   test('the ripple of the opening runs once, ends, and stays away after the docs or with reduced motion', {}, async (page, is) => {
     const lit = () => page.evaluate(() => {
       const canvas = document.getElementById('tiles') as HTMLCanvasElement;
