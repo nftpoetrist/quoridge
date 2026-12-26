@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { getAddress } from 'viem';
 import type { Plugin } from 'vite';
 import { coreAddress, readState } from '../attester/src/testnet.ts';
+import { isNative, ROUTER, tokenIds, tokens } from './src/qwap.ts';
 
 const part = (name: string) => readFileSync(new URL(`parts/${name}.html`, import.meta.url), 'utf8').trim();
 
@@ -12,7 +13,7 @@ function feesLive(): boolean {
   return !!(unpaid && fees?.sepolia?.igp && fees.qmstestnet?.igp);
 }
 
-/** Two tables, one per network, or a sentence when the bridge was not deployed from this computer. */
+/** Two tables of the bridge, one per network, or a sentence when it was not deployed from this computer. Then what swaps use, folded. */
 function contracts(): string {
   const { bridges, routes, fees } = readState();
   const eth = bridges.ETH?.routers, qms = bridges.QMS?.routers;
@@ -32,14 +33,23 @@ function contracts(): string {
       ['QuoridgePqIsm', routes.sepolia.ism],
       ...paymaster('qmstestnet'),
     ] },
+    { name: 'Qwap on QMS Testnet', explorer: 'https://testnet.qmsscan.io', list: [
+      ['Router', ROUTER], ...tokenIds.filter((id) => !isNative(id)).map((id) => [id, tokens[id].address] as const),
+    ] },
   ];
-  return networks.map(({ name, explorer, list }) => `<h3>${name}</h3>
-<dl class="facts-list addresses">
+  const [onSepolia, onQms, onQwap] = networks.map(({ name, explorer, list }) => `<div class="sheet book"><h3 class="${name === 'Sepolia' ? 'on-sepolia' : 'on-qms'}">${name}</h3>
+<dl class="tile addresses">
 ${list.map(([label, raw]) => {
     const address = getAddress(raw);
     return `<div><dt>${label}</dt><dd><a href="${explorer}/address/${address}" target="_blank" rel="noopener noreferrer">${address}<span class="visually-hidden"> (opens in a new tab)</span></a><button type="button" class="copy" data-copy="${address}" aria-label="Copy the ${label} address on ${name}"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="2" /><path d="M10.5 3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1" /></svg></button></dd></div>`;
   }).join('\n')}
-</dl>`).join('\n');
+</dl></div>`);
+  return `${onSepolia}
+${onQms}
+<details class="deeper">
+<summary>What swaps use<svg class="chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="m2.5 4.5 3.5 3.5 3.5-3.5" /></svg></summary>
+${onQwap}
+</details>`;
 }
 
 export const pages: Plugin = {
