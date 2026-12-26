@@ -24,6 +24,18 @@
   --warning: #ffb86b;
 }
 
+/* The network each half of the page stands for, set by background.js. Registered, so that the navbar and the ends of the
+   card change as softly as the background behind them. Violet needs a little more to look as bright as blue. */
+@property --left { syntax: "<color>"; inherits: true; initial-value: #46a6ff; }
+@property --left-bar { syntax: "<percentage>"; inherits: true; initial-value: 11%; }
+@property --left-end { syntax: "<percentage>"; inherits: true; initial-value: 8%; }
+@property --right { syntax: "<color>"; inherits: true; initial-value: #7a5cff; }
+@property --right-bar { syntax: "<percentage>"; inherits: true; initial-value: 17%; }
+@property --right-end { syntax: "<percentage>"; inherits: true; initial-value: 12%; }
+.stage[data-opened] { transition: 0.6s ease; transition-property: --left, --left-bar, --left-end, --right, --right-bar, --right-end; }
+.stage[data-left="qms"] { --left: #7a5cff; --left-bar: 17%; --left-end: 12%; }
+.stage[data-right="sepolia"] { --right: #46a6ff; --right-bar: 11%; --right-end: 8%; }
+
 * { box-sizing: border-box; }
 body, h1, p, ul, dl, dd { margin: 0; padding: 0; }
 
@@ -34,6 +46,19 @@ body {
 }
 
 button, input { font: inherit; color: inherit; }
+/* Nothing changes with a jump: colors follow, new words fade in, and lists come out of their button and go back into it. */
+a, button { transition: background-color 0.2s, color 0.2s, opacity 0.2s; }
+.fade { animation: appear 0.3s ease-out both; }
+@keyframes appear { from { opacity: 0; } }
+/* A list rolls out of its button. It is solid almost at once, so that its words never mix with those behind it. The room
+   around it is for its shadow. */
+.faucets ul, .assets, .tolerance ul { clip-path: inset(-60px round 16px); transition: clip-path 0.32s cubic-bezier(0.4, 0, 0.1, 1), transform 0.32s cubic-bezier(0.4, 0, 0.1, 1), opacity 0.14s linear, display 0.32s allow-discrete; }
+:is(.faucets ul, .assets, .tolerance ul)[hidden] { clip-path: inset(0 0 100% round 16px); transform: translateY(-8px); opacity: 0; pointer-events: none; transition-duration: 0.22s, 0.22s, 0.14s, 0.22s; transition-delay: 0s, 0s, 0.08s, 0s; }
+.tolerance ul[hidden] { clip-path: inset(100% 0 0 round 13px); transform: translateY(8px); }
+@starting-style {
+  :is(.faucets ul, .assets)[id]:not([hidden]) { clip-path: inset(0 0 100% round 16px); transform: translateY(-8px); opacity: 0; }
+  .tolerance ul[id]:not([hidden]) { clip-path: inset(100% 0 0 round 13px); transform: translateY(8px); opacity: 0; }
+}
 :focus-visible { outline: 2px solid var(--sepolia); outline-offset: 2px; }
 
 @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
@@ -85,11 +110,11 @@ input, textarea { cursor: text; }
   padding: 0 10px 0 18px;
   border: 1px solid rgb(255 255 255 / 0.08);
   border-radius: 22px;
-  background: linear-gradient(to right in oklab, color-mix(in oklab, #15112a, var(--sepolia) 11%), #17122e 50%, color-mix(in oklab, #15112a, var(--qms) 17%));
+  background: linear-gradient(to right in oklab, color-mix(in oklab, #15112a, var(--left) var(--left-bar)), #17122e 50%, color-mix(in oklab, #15112a, var(--right) var(--right-bar)));
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 12px 32px rgb(4 2 12 / 0.45);
   transform: translateX(-50%);
 }
-.wordmark { display: flex; align-items: center; gap: 11px; margin-right: auto; border-radius: 6px; color: inherit; font-size: 20px; font-weight: 650; letter-spacing: -0.02em; text-decoration: none; }
+.wordmark { display: flex; align-items: center; min-height: 30px; /* also where only the logo fits, see transition.css */ gap: 11px; margin-right: auto; border-radius: 6px; color: inherit; font-size: 20px; font-weight: 650; letter-spacing: -0.02em; text-decoration: none; }
 .connect, .nav-link {
   height: 44px;
   padding: 0 18px;
@@ -120,6 +145,7 @@ a:is(.connect, .submit):hover { background: color-mix(in oklab, var(--qms), #fff
 .faucets strong { display: block; color: var(--text); font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
 .faucets li svg { width: 13px; fill: none; stroke: var(--muted); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 
+.place { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; place-items: center; outline: 0; }
 main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh; place-items: center; padding: 108px 20px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
@@ -132,34 +158,43 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 24px 64px rgb(4 2 12 / 0.55);
 }
 
-/* The left half is always Sepolia and the right half always QMS, like the background.
-   The gap between them lies on the background's center line. */
+/* glide.ts cuts off what does not fit while the height changes, but never a list that is opened meanwhile. */
+.card:has(:is(.pick, .tolerance button)[aria-expanded="true"]) { overflow: visible !important; }
+
+/* Bridge or swap: one over each half of the card. */
+.modes { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }
+.modes button { height: 40px; padding: 0; border: 0; border-radius: 14px; background: none; color: var(--muted); font-weight: 600; cursor: pointer; }
+.modes button { position: relative; }
+.modes button:hover:enabled, .modes [aria-pressed="true"] { color: var(--text); }
+/* The mark behind the chosen one moves over to the other. */
+.modes::before { content: ""; position: absolute; inset: 0 auto 0 0; width: calc(50% - 3px); border-radius: 14px; background: rgb(255 255 255 / 0.07); transition: transform 0.42s cubic-bezier(0.4, 0, 0.1, 1); }
+.modes[data-mode="swap"]::before { transform: translateX(calc(100% + 6px)); }
+.modes button:disabled { cursor: not-allowed; }
+
+/* What is sent is on the left, what arrives on the right, each in the color of its network, like the background. The gap
+   between them lies on the background's center line. */
 .route { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .end {
   display: grid;
-  grid-template-columns: 40px minmax(0, 1fr);
+  align-content: start;
   align-items: center;
-  gap: 14px 12px;
-  padding: 18px 20px 20px;
-  border-radius: 16px 6px 6px 6px;
-  background: color-mix(in oklab, #1e1938, var(--sepolia) 8%);
-}
-.end.sepolia { position: relative; }
-.end.qms {
+  gap: 14px;
   position: relative;
-  border-radius: 6px 16px 6px 6px;
-  background: color-mix(in oklab, #1e1938, var(--qms) 12%);
-  text-align: right;
+  padding: 18px 20px;
+  border-radius: 16px 6px 6px 6px;
 }
-.role, .amount-head { color: var(--muted); font-size: 14px; }
-.role { grid-column: 1 / -1; line-height: 1; }
+.end.right { border-radius: 6px 16px 6px 6px; text-align: right; }
+.end.left { background: color-mix(in oklab, #1e1938, var(--left) var(--left-end)); }
+.end.right { background: color-mix(in oklab, #1e1938, var(--right) var(--right-end)); }
+.role, .balance, .amount label { color: var(--muted); font-size: 14px; line-height: 1; }
+.amount label { display: block; }
 .icon { width: 40px; height: 40px; }
 .name { color: var(--muted); font-size: 14px; line-height: 1.35; }
 .end strong { display: block; color: var(--text); font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
 
 .pick {
   display: grid;
-  grid-column: 1 / -1;
+  min-height: 44px;
   grid-template-columns: minmax(0, 1fr) 40px;
   align-items: center;
   gap: 12px;
@@ -176,14 +211,14 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
 .pick:disabled { cursor: not-allowed; }
 .pick:focus-visible { outline: 0; }
 .pick:focus-visible::after { outline: 2px solid var(--sepolia); outline-offset: -2px; }
-.chevron { width: 12px; height: 12px; margin-left: 2px; fill: none; stroke: var(--muted); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.15s; }
+.chevron { width: 12px; height: 12px; margin-left: 2px; fill: none; stroke: var(--muted); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.28s; }
 [aria-expanded="true"] .chevron { transform: rotate(180deg); }
-/* On Sepolia the icon comes first and the text is on the left, as the mirror image of QMS Testnet. */
-.end.sepolia .pick { grid-template-columns: 40px minmax(0, 1fr); text-align: left; }
+/* At the left end the icon comes first and the text is on the left, as the mirror image of the right end. */
+.end.left .pick { grid-template-columns: 40px minmax(0, 1fr); text-align: left; }
 
 .assets {
   position: absolute;
-  z-index: 2;
+  z-index: 3;
   top: calc(100% + 6px);
   right: 0;
   width: max(100%, 244px);
@@ -207,11 +242,11 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
   background: none;
   text-align: left;
   cursor: pointer;
-  transition: background 0.12s, box-shadow 0.12s;
+  transition: background 0.2s, box-shadow 0.2s;
 }
 .assets .icon { width: 32px; height: 32px; }
 .assets strong { font-size: 16px; }
-.end.sepolia .assets { right: auto; left: 0; }
+.end.left .assets { right: auto; left: 0; }
 /* The chosen asset keeps a ring, so it stays distinct from the one under the pointer. */
 .assets [aria-current] { background: rgb(255 255 255 / 0.05); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14); }
 .assets button:enabled:hover { background: rgb(255 255 255 / 0.1); }
@@ -220,7 +255,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
 
 .reverse {
   position: absolute;
-  top: 50%;
+  top: 68px; /* on one line with the icons, with or without the balances below them */
   left: 50%;
   display: grid;
   width: 48px;
@@ -235,8 +270,19 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
   transition: background 0.15s;
 }
 .reverse:hover { background: #463c74; }
-.reverse svg { width: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.25s ease; }
-[data-direction="back"] .reverse svg { transform: rotate(180deg); }
+.reverse svg { width: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Each end also says what the wallet holds of its token. The icons and the button are on one line, so that they pass
+   behind it when the pair is turned around, see turn.ts. */
+.balance { display: flex; flex-wrap: wrap; gap: 6px 4px; pointer-events: none; }
+.right .balance { justify-content: flex-end; }
+.balance .text-button { pointer-events: auto; }
+.pick .name, .balance { position: relative; z-index: 1; }
+.pick .icon, .reverse { z-index: 2; }
+.pick .icon { position: relative; }
+.pick strong { width: fit-content; white-space: nowrap; }
+.right .pick strong { margin-left: auto; }
+.line { display: inline-block; }
 
 .amount {
   margin-top: 6px;
@@ -247,7 +293,6 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
   transition: box-shadow 0.15s;
 }
 .amount:focus-within { box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.16); }
-.amount-head { display: flex; justify-content: space-between; line-height: 1; }
 .amount-row { display: flex; align-items: baseline; gap: 12px; margin-top: 10px; }
 .amount input {
   flex: 1;
@@ -266,7 +311,15 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
 .amount input::placeholder { color: #7a749d; opacity: 1; }
 #unit { color: var(--muted); font-size: 18px; font-weight: 600; }
 #note { margin-top: 4px; overflow: hidden; color: var(--muted); font-size: 14px; word-spacing: 0.12em; text-overflow: ellipsis; white-space: nowrap; }
+#note, .status .about { transition: color 0.2s; }
 #note.error { color: var(--warning); white-space: normal; }
+
+/* A swap: what is paid under the left end, what comes back under the right one. The balances are in the ends. */
+.amount.both { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 26px; }
+.amount.both :is(input, output) { flex: none; width: 100%; overflow: hidden; font-size: 30px; font-weight: 500; line-height: 1.25; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.amount.both output { text-align: right; }
+.amount.both output.none { color: #7a749d; }
+.amount.both #note { grid-column: 1 / -1; margin-top: 8px; }
 
 .submit {
   width: 100%;
@@ -283,14 +336,14 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
 .submit:disabled { background: #2a2447; color: #b9b5d4; cursor: not-allowed; }
 
 .text-button { margin-left: 8px; padding: 0; border: 0; border-radius: 4px; background: none; color: #a794ff; font-weight: 600; line-height: 1; cursor: pointer; }
-/* The number grows to the left, so Max never moves. While a number is read, a quiet bar keeps its place;
+/* Max is at the edge of its end, so it never moves. While a number is read, a quiet bar keeps its place;
    it waits a moment, so that a quick answer shows no bar at all. */
 .balance { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.balance b { display: inline-block; color: #d5d2ea; font-weight: 500; text-align: right; animation: balance-in 0.2s both; }
-.balance .reading { width: calc(3.87em - 4px); margin-left: 4px; border-radius: 5px; background: rgb(255 255 255 / 0.09); color: transparent; animation-delay: 0.15s; user-select: none; }
+.balance b { display: inline-block; color: #d5d2ea; font-weight: 500; text-align: right; animation: appear 0.2s both; }
+.balance .reading { width: calc(3.87em - 4px); border-radius: 5px; background: rgb(255 255 255 / 0.09); color: transparent; animation-delay: 0.15s; user-select: none; }
+.balance .failed { color: inherit; font-weight: 400; }
 /* Easier to hit than its three letters, without taking more room. */
-.balance .text-button { margin: -10px -8px -10px 0; padding: 10px 8px; transition: color 0.2s, opacity 0.2s; }
-@keyframes balance-in { from { opacity: 0; } }
+.balance .text-button { margin: -10px -8px -10px auto; padding: 10px 8px; transition: color 0.2s, opacity 0.2s; }
 .text-button:hover:enabled { color: var(--text); }
 .text-button:disabled { opacity: 0.5; cursor: not-allowed; }
 
@@ -298,6 +351,19 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
 .facts div { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
 .facts dt { white-space: nowrap; }
 .facts dd { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+
+.facts .high { color: var(--warning); }
+.facts .reading { color: var(--muted); }
+.tolerance dd { position: relative; }
+.tolerance > dd > .text-button { margin: -6px -8px; padding: 6px 8px; font-weight: 500; } /* easier to hit, without taking more room */
+.tolerance .chevron { margin-left: 3px; stroke: currentColor; }
+.tolerance ul { position: absolute; z-index: 2; right: -8px; bottom: calc(100% + 6px); margin: 0; padding: 5px; border: 1px solid rgb(255 255 255 / 0.1); border-radius: 13px; background: #241e42; box-shadow: 0 16px 40px rgb(4 2 12 / 0.6); list-style: none; }
+.tolerance li button { width: 76px; padding: 6px 10px; border: 0; border-radius: 9px; background: none; text-align: right; cursor: pointer; }
+.tolerance li button:hover { background: rgb(255 255 255 / 0.1); }
+.tolerance li [aria-current] { background: rgb(255 255 255 / 0.05); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14); }
+.aside { margin: 10px 20px 4px; color: var(--muted); font-size: 13px; text-align: center; text-wrap: balance; }
+.aside a { border-radius: 4px; color: #cfcce6; }
+.aside a:hover { color: var(--text); }
 
 .transfers { margin-top: 8px; list-style: none; }
 .transfers button {
@@ -313,7 +379,17 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
   cursor: pointer;
 }
 .transfers button:hover:enabled { background: rgb(255 255 255 / 0.05); }
-.transfers span + span { color: var(--muted); }
+.transfers span + span, .transfers small { color: var(--muted); }
+.transfers small { font-size: inherit; }
+.transfers li { animation: appear 0.3s ease-out both; }
+.transfers span:first-child { text-align: left; }
+.transfers span + span { white-space: nowrap; }
+
+/* All of them, on request: six and a half rows, so that it shows that there is more. */
+.transfers.all { max-height: 254px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / 0.16) transparent; }
+.transfers.all button:focus-visible { outline-offset: -2px; }
+.more { display: block; margin: 2px auto 0; padding: 8px 12px; border: 0; border-radius: 10px; background: none; color: var(--muted); font-size: 13px; line-height: 1.4; cursor: pointer; }
+.more:hover { color: var(--text); }
 
 /* One transfer on its way. */
 .status { padding: 18px 20px 20px; border-radius: 16px; background: #1e1938; }
@@ -325,6 +401,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
 .steps li:last-child { min-height: 0; }
 .steps li::before { content: ""; flex: none; width: 10px; height: 10px; border: 1.5px solid #5d5685; border-radius: 50%; background: #1e1938; z-index: 1; }
 .steps li:not(:last-child)::after { content: ""; position: absolute; top: 14px; bottom: -8px; left: 4.5px; width: 1px; background: #443d69; }
+.steps li, .steps li::before { transition: color 0.3s, border-color 0.3s, background-color 0.3s; }
 .steps .now, .steps .done { color: var(--text); }
 .steps .now::before { border-color: var(--qms); }
 .steps .done::before { border-color: var(--qms); background: var(--qms); }
@@ -365,6 +442,8 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
 .pp-toast .pp-close { width: 26px; height: 26px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 18px; line-height: 1; cursor: pointer; }
 .pp-toast .pp-close:hover { background: rgb(255 255 255 / 0.07); color: var(--text); }
 @keyframes pp-toast-in { from { opacity: 0; transform: translateY(12px); } }
+.pp-toast.leaving { animation: pp-toast-out 0.2s ease-in both; pointer-events: none; }
+@keyframes pp-toast-out { to { opacity: 0; transform: translateY(12px); } }
 
 /* About: below the bridge, where the page turns into a lighter tone of the same violet. */
 /* The height keeps its place until React fills it, so that a link to #about can scroll there. */
@@ -460,7 +539,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
   .faucets { position: static; }
   .faucets ul { top: calc(100% + 8px); }
   .connect, .nav-link { height: 42px; padding: 0 14px; border-radius: 12px; font-size: 14px; }
-  .connect span { display: none; }
+  .connect span span { display: none; } /* " wallet" and two digits; the outer one is the label */
   .strip nav { gap: 20px; }
   .strip-name { padding-right: 20px; }
 }
@@ -484,15 +563,27 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
   .nav-link .chevron { display: none; }
   .strip nav { gap: 14px; font-size: 13px; }
 }
-@media (max-width: 480px) {
-  .end, .pick { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .end { padding: 16px; }
+/* From 540 px the card has its full width, and a name fits between its icon and the button. */
+@media (max-width: 539px) {
+  .end { align-items: start; gap: 12px; padding: 16px; }
+  .pick { grid-template-columns: minmax(0, 1fr); align-items: start; gap: 12px; }
   .pick strong { font-size: clamp(15px, 4.7vw, 18px); }
   .pick .icon { order: -1; justify-self: end; }
-  .end.sepolia .pick { grid-template-columns: minmax(0, 1fr); }
-  .end.sepolia .pick .icon { justify-self: start; }
+  .end.left .pick { grid-template-columns: minmax(0, 1fr); }
+  .end.left .pick .icon { justify-self: start; }
   .amount { padding: 16px; }
   .amount input { font-size: 38px; }
+  .amount.both { gap: 0 14px; }
+  .amount.both :is(input, output) { font-size: 24px; }
+  /* The number gets a line of its own and Max stays beside the word, so that both always fit. */
+  .balance > span { flex: 1; }
+  .balance .text-button { order: 1; }
+  .balance > b { order: 2; flex-basis: 100%; text-align: inherit; }
+  .balance .reading { flex-basis: calc(3.87em - 4px); flex-grow: 0; }
+  .reverse { top: 64px; }
+}
+@media (max-width: 350px) {
+  .end { padding-inline: 12px; }
 }
 @media (max-width: 600px) {
   .about-card { border-radius: 22px; }
@@ -509,8 +600,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100svh;
   .film button { top: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .balance b { animation: none; }
-  .balance .text-button, .amount, .reverse, .reverse svg, .pick::after, .chevron, .film-steps li::before, .film-steps strong, .limits td, .figure span { transition: none; }
-  .pp-toast, .pp-mark .pp-ring, .pp-mark .pp-tick { animation: none !important; }
+  *, ::before, ::after { transition: none !important; }
+  .fade, .balance b, .transfers li, .pp-toast, .pp-mark .pp-ring, .pp-mark .pp-tick { animation: none !important; }
   .pp-mark.ok .pp-tick { stroke-dashoffset: 0; }
 }

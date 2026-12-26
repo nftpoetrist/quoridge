@@ -28,7 +28,7 @@ const STEPS = [
 const CHECKS = [
   { title: 'ECDSA', detail: '2 of 3 signers' },
   { title: 'ML-DSA-44', detail: '2 of 3 signers' },
-  { title: 'Daily limit', detail: '5 SepoliaETH or 500 QMS each way' },
+  { title: 'Daily limit', detail: '1,000 SepoliaETH or 500 QMS each way' },
   { title: 'Emergency stop', detail: 'Halts deliveries' },
 ];
 

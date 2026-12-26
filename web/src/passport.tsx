@@ -4,6 +4,7 @@ import './passport.css';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Hash } from 'viem';
 import { chainOf, other, type Side } from './chains.ts';
+import { Fade } from './fade.tsx';
 import { Mark, type MarkState } from './mark.tsx';
 import { checkAccepted, checkEcdsa, checkMlDsa, checkOrigin, Explained, findDelivery, type Delivery, type Result } from './passport.ts';
 import { short } from './units.ts';
@@ -20,13 +21,14 @@ const explorer = (side: Side) => chainOf[side].blockExplorers!.default.url;
 const duration = (seconds: number) => (seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`);
 const date = (time: Date, year: boolean) => time.toLocaleString('en-GB', { day: 'numeric', month: 'short', ...(year ? { year: 'numeric' } : {}), hour: '2-digit', minute: '2-digit' });
 
-/** The route as a line between the two networks, with one dot that travels it once. */
+/** The route as a line from the sending network to the receiving one, with one dot that travels it once. */
 function Lane({ from, go }: { from: Side; go: boolean }) {
+  const [start, end] = [from, other(from)].map((side) => (side === 'sepolia' ? 'Sepolia' : 'QMS Testnet'));
   return (
-    <div className={`pp-lane pp-from-${from}${go ? ' pp-go' : ''}`} aria-hidden="true">
-      <span className="pp-end pp-sepolia-end">Sepolia</span>
+    <div className={`pp-lane${go ? ' pp-go' : ''}`} aria-hidden="true">
+      <span className="pp-end">{start}</span>
       <span className="pp-track"><span className="pp-dot" /></span>
-      <span className="pp-end pp-qms-end">QMS Testnet</span>
+      <span className="pp-end">{end}</span>
     </div>
   );
 }
@@ -104,7 +106,7 @@ export function Passport({ from, hash, children }: { from: Side; hash: Hash; chi
   }
 
   return (
-    <div className="card passport">
+    <div className={`card passport pp-from-${from}`}>
       <div className="status">
         <div className="pp-head">
           <h1>Transfer passport</h1>
@@ -149,8 +151,8 @@ export function Passport({ from, hash, children }: { from: Side; hash: Hash; chi
         )}
         {delivery && (
           <div className="pp-tools">
-            <button type="button" className="text-button" onClick={copy}>{copied === 'copied' ? 'Link copied' : copied === 'refused' ? 'The browser did not allow copying' : 'Copy link'}</button>
-            <button type="button" className="text-button" onClick={() => setRaw(!raw)} aria-expanded={raw}>{raw ? 'Hide the data' : 'Show the data'}</button>
+            <button type="button" className="text-button" onClick={copy}><Fade of={copied === 'copied' ? 'Link copied' : copied === 'refused' ? 'The browser did not allow copying' : 'Copy link'} /></button>
+            <button type="button" className="text-button" onClick={() => setRaw(!raw)} aria-expanded={raw}><Fade of={raw ? 'Hide the data' : 'Show the data'} /></button>
             {/* What the checks rely on (public RPCs, keys that come with the site, one operator, QMS finality as reported) is in the docs. */}
             <a className="text-button" href="/docs#passport">Limits</a>
           </div>

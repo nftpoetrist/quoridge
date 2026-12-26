@@ -2,37 +2,41 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useAccount, useSwitchChain, useWatchAsset } from 'wagmi';
-import { removeTransfer, updateTransfer, useTransfers } from './store.ts';
+import type { Address } from 'viem';
 import { isCoin, routerOf, symbol } from './assets.ts';
-import { chainOf, confirmations, contracts, other, type AssetId, type Side } from './chains.ts';
+import { chainOf, confirmations, contracts, other, type Side } from './chains.ts';
+import { Fade } from './fade.tsx';
+import { amountsChanged, useOwner, useStopped } from './form.ts';
+import { followEvery } from './network.ts';
+import { transferStore } from './store.ts';
 import { readProgress, type Transfer } from './transfer.ts';
 import { short } from './units.ts';
 
-// Seconds. Measured on the real testnets: 112-146 from Sepolia, 22-112 from QMS.
+// Seconds. Measured on the real testnets, block to block without a delay: 95-167 from Sepolia, 29-112 from QMS.
 const USUAL = { sepolia: 150, qms: 110 };
 const LATE = 10 * 60;
 
-const useProgress = (t: Transfer) => useQuery({
-  queryKey: ['progress', t.hash, t.nonce], queryFn: () => readProgress(t), enabled: !t.result && !!contracts, refetchInterval: 4000, retry: 1,
+/** `open`: for the card, not for the list. */
+const useProgress = (t: Transfer, open = false) => useQuery({
+  queryKey: ['progress', t.hash, t.nonce], queryFn: () => readProgress(t), enabled: !t.result && !!contracts, refetchInterval: () => followEvery(t.sentAt, open), retry: 1,
   placeholderData: (old) => old, // learning the nonce changes the key; do not jump back meanwhile
 });
 
 /** Follows every unfinished transfer, also while the form is open. */
 export function Followers() {
-  return useTransfers().filter((t) => !t.result).map((t) => <Follower key={t.id} transfer={t} />);
+  return transferStore.use().filter((t) => !t.result).map((t) => <Follower key={t.id} transfer={t} />);
 }
 function Follower({ transfer }: { transfer: Transfer }) {
   const { data, dataUpdatedAt } = useProgress(transfer);
   const queries = useQueryClient();
   const reads = useRef(0);
-  useEffect(() => { if (data?.learned) updateTransfer(transfer.id, data.learned); }, [data, transfer.id]);
+  useEffect(() => { if (data?.learned) transferStore.update(transfer.id, data.learned); }, [data, transfer.id]);
   // Once the transaction is in a block, the balance, the room left today and the fee are out of date. They are read
   // again then, and once more a poll later, in case the RPC that answers them is a block behind the one that saw it.
-  // For every asset: the fees were paid in the network's own coin, which is also an asset on its home side.
   useEffect(() => {
     if (!data || data.step === 'sending' || reads.current >= 2) return;
     reads.current++;
-    for (const key of ['balances', 'room', 'fee']) void queries.invalidateQueries({ queryKey: [key] });
+    amountsChanged(queries);
   }, [dataUpdatedAt]);
   return null;
 }
@@ -54,7 +58,9 @@ class Fallback extends Component<{ plain: ReactNode; children: ReactNode }, { fa
 export const summary = (t: Transfer) => ({ arrived: 'Arrived', failed: 'Failed', cancelled: 'Cancelled' })[t.result!] ?? 'On its way';
 
 export function Status({ transfer: t, close }: { transfer: Transfer; close: () => void }) {
-  const { data, isError } = useProgress(t);
+  const { data, isError } = useProgress(t, true);
+  const halted = useStopped();
+  const owner = useOwner()(t.account);
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     if (t.result) return;
@@ -77,19 +83,24 @@ export function Status({ transfer: t, close }: { transfer: Transfer; close: () =
   if (arrived && !chosen.current) chosen.current = passport?.Passport ?? LazyPassport;
   const Passport = chosen.current ?? LazyPassport;
   useEffect(() => { if (step === 'delivering') preloadPassport(); }, [step]);
-  const about = arrived ? `It is in your wallet on ${target.name}`
+  const about = arrived ? `It is in ${owner ? `the account ${owner}` : 'your wallet'} on ${target.name}`
     : t.result === 'failed' ? `${source.name} rejected the transaction. Your ${symbol(t.asset, t.from)} did not move; only the network fee was paid`
     : t.result === 'cancelled' ? 'This transaction was replaced in your wallet, and no transfer was sent'
     : isError ? 'The network cannot be reached right now. The transfer goes on without this page'
+    : halted ? `${chainOf[halted].name} is not producing blocks right now. The transfer waits and continues once it is back`
     : seconds > LATE && step === 'sending' ? `${source.name} has not included it yet. You can speed it up or cancel it in your wallet`
-    : seconds > LATE ? 'This takes longer than usual. The services of the bridge may be offline. The transfer waits and continues when they are back'
+    : seconds > LATE ? 'This takes longer than usual. The daily limit may be used up, or the services offline. The transfer waits and continues by itself'
     : `${left > 90 ? `About ${Math.round(left / 60)} minutes left` : left > 45 ? 'About a minute left' : left > 0 ? 'Less than a minute left' : 'Any moment now'}. You can close this page`;
 
+  const token = isCoin(t.asset, to) ? undefined : routerOf(t.asset, to);
   // Side by side on a wide screen when there are two, so that the card stays within a laptop screen.
+  // The network does not have it after a long time. It may never come, so the entry can be taken off the list.
+  const forgotten = !!data && step === 'sending' && !t.result && seconds > LATE;
   const buttons = <div className="actions">
-    <button type="button" className="submit" onClick={() => { if (t.result) removeTransfer(t.id); close(); }}>New transfer</button>
+    <button type="button" className="submit" onClick={() => { if (t.result) transferStore.remove(t.id); close(); }}>New transfer</button>
     {/* A network's own coin is already in the wallet; the bridge's token is not, until it is added. */}
-    {arrived && !isCoin(t.asset, to) && <ShowToken asset={t.asset} side={to} />}
+    {forgotten && <button type="button" className="submit quiet" onClick={() => { transferStore.remove(t.id); close(); }}>Remove from the list</button>}
+    {arrived && token && <ShowToken side={to} address={token} name={symbol(t.asset, to)} decimals={18} />}
   </div>;
   const plain = (
     <div className="card">
@@ -112,7 +123,7 @@ export function Status({ transfer: t, close }: { transfer: Transfer; close: () =
             </li>
           </>}
         </ol>
-        <p className={`about${stopped || isError || (!arrived && seconds > LATE) ? ' error' : ''}`} aria-live="polite">{about}</p>
+        <p className={`about${stopped || isError || (!arrived && (halted || seconds > LATE)) ? ' error' : ''}`} aria-live="polite">{about}</p>
       </div>
       {buttons}
     </div>
@@ -125,25 +136,24 @@ export function Status({ transfer: t, close }: { transfer: Transfer; close: () =
   );
 }
 
-/** Wallets do not show an unknown token by themselves. `side` is where the bridge's token is. */
-function ShowToken({ asset, side }: { asset: AssetId; side: Side }) {
+/** Wallets do not show an unknown token by themselves. `side` is the network the token is on. */
+export function ShowToken({ side, address, name, decimals }: { side: Side; address: Address; name: string; decimals: number }) {
   const { chainId } = useAccount();
   const { switchChainAsync } = useSwitchChain();
   const { watchAssetAsync } = useWatchAsset();
   const [state, setState] = useState<'idle' | 'asking' | 'added' | 'failed'>('idle');
-  const address = routerOf(asset, side), name = symbol(asset, side), chain = chainOf[side];
-  if (!address) return null;
+  const chain = chainOf[side];
   async function add() {
     setState('asking');
     try {
       // A wallet adds a token to the network it is on. Some wallets refuse a switch to the network they are already on.
       if (chainId !== chain.id) await switchChainAsync({ chainId: chain.id });
-      setState(await watchAssetAsync({ type: 'ERC20', options: { address: address!, symbol: name, decimals: 18 } }) ? 'added' : 'failed');
+      setState(await watchAssetAsync({ type: 'ERC20', options: { address, symbol: name, decimals } }) ? 'added' : 'failed');
     } catch { setState('failed'); }
   }
   return (
     <button type="button" className="submit quiet" disabled={state === 'asking' || state === 'added'} onClick={add}>
-      {{ idle: `Show ${name} in my wallet`, asking: 'Check your wallet', added: `${name} added to your wallet`, failed: 'Not added. Try again' }[state]}
+      <Fade of={{ idle: `Show ${name} in my wallet`, asking: 'Check your wallet', added: `${name} added to your wallet`, failed: 'Not added. Try again' }[state]} />
     </button>
   );
 }

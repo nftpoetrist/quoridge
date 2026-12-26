@@ -1,5 +1,8 @@
 import { useAccountModal, useConnectModal } from '@rainbow-me/rainbowkit';
+import { useLayoutEffect, useRef } from 'react';
 import { useAccount } from 'wagmi';
+import { Fade } from './fade.tsx';
+import { still } from './glide.ts';
 import { useMenu } from './menu.ts';
 
 export type Connect = (open: (() => void) | undefined) => void;
@@ -8,20 +11,29 @@ export function Navbar({ connect }: { connect: Connect }) {
   const { address, status } = useAccount();
   const { openConnectModal } = useConnectModal();
   const { openAccountModal } = useAccountModal();
+  // The address is shorter than "Connect wallet", so what is left of it moves over, instead of jumping there.
+  const bar = useRef<HTMLElement>(null), before = useRef<{ width: number; lefts: number[] }>(undefined);
+  useLayoutEffect(() => {
+    const parts = [...bar.current!.children].slice(1), was = before.current;
+    const lefts = parts.map((part) => part.getBoundingClientRect().left);
+    before.current = { width: innerWidth, lefts };
+    if (!was || was.width !== innerWidth || still()) return;
+    parts.forEach((part, i) => { const way = was.lefts[i]! - lefts[i]!; if (Math.abs(way) >= 1) part.animate({ transform: [`translateX(${way}px)`, 'none'] }, { duration: 420, easing: 'cubic-bezier(0.4, 0, 0.1, 1)' }); });
+  }, [address]);
   return (
-    <header className="navbar">
+    <header className="navbar" ref={bar}>
       <a className="wordmark" href="/"><img src="/logo.svg" width="35" height="30" alt="" />Quoridge</a>
       <a className="nav-link about-link" href="#about">About</a>
       <a className="nav-link" href="/docs">Docs</a>
       <Faucets />
       {address ? (
         <button type="button" className="connect account" onClick={openAccountModal} aria-label={`Wallet ${address}`}>
-          {address.slice(0, 4)}<span>{address.slice(4, 6)}</span>…{address.slice(-4)}
+          <Fade of={address}>{address.slice(0, 4)}<span>{address.slice(4, 6)}</span>…{address.slice(-4)}</Fade>
         </button>
       ) : (
         // "reconnecting" lasts a moment after a reload, without any wallet window.
         <button type="button" className="connect" disabled={status === 'reconnecting'} onClick={() => connect(openConnectModal)}>
-          Connect<span> wallet</span>
+          <Fade of="connect">Connect<span> wallet</span></Fade>
         </button>
       )}
     </header>

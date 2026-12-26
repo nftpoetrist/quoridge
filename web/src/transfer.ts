@@ -2,19 +2,18 @@
 // chains; the site has no server and does not ask the signers or the relayer.
 import {
   BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, erc20Abi, pad, parseAbi,
-  parseEventLogs, TransactionNotFoundError, TransactionReceiptNotFoundError, zeroAddress, type Address, type Hash, type Hex,
+  parseEventLogs, TransactionReceiptNotFoundError, zeroAddress, type Address, type Hash, type Hex,
 } from 'viem';
-import { getPublicClient, writeContract } from 'wagmi/actions';
+import { writeContract } from 'wagmi/actions';
 import { dispatchAbi, parseMessage } from '../../attester/src/message.ts';
 import { isCoin, routerOf, symbol } from './assets.ts';
 import { chainOf, confirmations, contracts, fromAny, missing, other, type AssetId, type Side } from './chains.ts';
+import { client, gasLimit, needsFee, noCoins, readGasPrice, readPulse, Refusal, stoppedSide, stoppedText, trace, type Sent } from './network.ts';
 import { short } from './units.ts';
 import { config } from './wallet.ts';
 
 // Every amount has 18 decimals. Which coin pays for what follows from isCoin(): the asset on its home side
 // travels as the value of the transaction; elsewhere the router is its token and only the fees are value.
-const client = (side: Side) => getPublicClient(config, { chainId: chainOf[side].id });
-
 const abi = parseAbi([
   'function transferRemote(uint32,bytes32,uint256) payable returns (bytes32)',
   'function hook() view returns (address)', 'function hooks(bytes) view returns (address[])', 'function hookType() view returns (uint8)',
@@ -25,9 +24,6 @@ const abi = parseAbi([
   'event ProcessId(bytes32 indexed messageId)',
   'event SentTransferRemote(uint32 indexed destination, bytes32 indexed recipient, uint256 amount)',
 ]);
-
-/** A reason not to send that the user can understand. Nothing has been sent when this is thrown. */
-export class Refusal extends Error {}
 
 function needContracts() {
   if (!contracts) throw new Refusal('This copy of the site is not connected to a bridge');
@@ -97,10 +93,13 @@ export const PAUSED = 'The bridge is paused. Nothing can arrive right now';
 
 /** `token`: what can be sent of the asset. `coins`: the network's own coin, which pays the fees. The same on the asset's home side. */
 export async function readBalances(asset: AssetId, from: Side, account: Address) {
-  const coins = client(from).getBalance({ address: account });
-  if (isCoin(asset, from)) { const value = await coins; return { token: value, coins: value }; }
-  const token = client(from).readContract({ address: router(asset, from), abi: erc20Abi, functionName: 'balanceOf', args: [account] });
-  return { token: await token, coins: await coins };
+  const reader = client(from);
+  // Together, so that a failure of either is a failure of this reading and never one that nobody hears of.
+  const [coins, token] = await Promise.all([
+    reader.getBalance({ address: account }),
+    isCoin(asset, from) ? undefined : reader.readContract({ address: router(asset, from), abi: erc20Abi, functionName: 'balanceOf', args: [account] }),
+  ]);
+  return { token: token ?? coins, coins };
 }
 
 /**
@@ -130,28 +129,14 @@ const call = (asset: AssetId, from: Side, account: Address, amount: bigint, deli
 });
 
 /**
- * The gas limit for the wallet is 1.5 times the estimate. Some messages open a new branch in the Mailbox's Merkle tree and
- * cost up to 39% more on Sepolia (304,224 and 422,541 measured). If somebody else's message gets in
- * first, a plain estimate runs out of gas on chain. Gas that is not used is not paid.
- */
-const gasLimit = (estimate: bigint) => (estimate * 3n) / 2n;
-/**
  * The fee settings for the wallet, what the network fee will likely be and the most it can be,
  * and the delivery fee. The bridge itself takes nothing more, and the amount does not change either.
- * The tip comes from what recent blocks really paid: all three Sepolia RPCs suggest a tip of 2 wei,
- * and a wallet that knows better then asks for several times the fee we showed.
  */
 export async function readFee(asset: AssetId, from: Side, account: Address) {
   const delivery = await readDeliveryFee(asset, from, account);
-  const [estimate, { baseFeePerGas, reward }] = await Promise.all([
-    client(from).estimateContractGas(call(asset, from, account, 1n, delivery)), client(from).getFeeHistory({ blockCount: 10, rewardPercentiles: [50] }),
-  ]);
+  const [estimate, { likely, ...price }] = await Promise.all([client(from).estimateContractGas(call(asset, from, account, 1n, delivery)), readGasPrice(from)]);
   const gas = gasLimit(estimate);
-  const tips = (reward ?? []).map(([tip = 0n]) => tip).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  const maxPriorityFeePerGas = tips[Math.floor(tips.length / 2)] ?? 0n;
-  const baseFee = baseFeePerGas.at(-1)!;
-  const maxFeePerGas = 2n * baseFee + maxPriorityFeePerGas; // the base fee can double in about 6 blocks
-  return { request: { gas, maxFeePerGas, maxPriorityFeePerGas }, likely: estimate * (baseFee + maxPriorityFeePerGas), fee: gas * maxFeePerGas, delivery };
+  return { request: { gas, ...price }, likely: estimate * likely, fee: gas * price.maxFeePerGas, delivery };
 }
 
 /** Contracts have code. An ordinary account has none, or a pointer that begins with 0xef0100 (EIP-7702). */
@@ -161,11 +146,14 @@ const isContract = (code: Hex | undefined) => !!code && code !== '0x' && !code.t
 export async function check(asset: AssetId, from: Side, amount: bigint, account: Address, modules: Modules) {
   const to = other(from);
   const origin = client(from), destination = client(to);
-  const [originId, destinationId, room, balances, ...codes] = await Promise.all([
-    origin.getChainId(), destination.getChainId(), readRoom(from, modules), readBalances(asset, from, account),
+  const [originId, destinationId, pulse, room, balances, ...codes] = await Promise.all([
+    origin.getChainId(), destination.getChainId(), readPulse(), readRoom(from, modules), readBalances(asset, from, account),
     origin.getCode({ address: account }), destination.getCode({ address: account }),
   ]);
   if (originId !== chainOf[from].id || destinationId !== chainOf[to].id) throw new Error('An RPC answers for another network');
+  // The transfer would wait for as long as the network stands still, and a testnet may come back without its past.
+  const stopped = stoppedSide(pulse);
+  if (stopped) throw new Refusal(stoppedText(stopped));
   // The same address may belong to nobody, or to somebody else, on the other network.
   if (codes.some(isContract)) throw new Refusal('Smart contract wallets cannot use the bridge yet');
   if (room.paused) throw new Refusal(PAUSED);
@@ -182,27 +170,20 @@ export async function check(asset: AssetId, from: Side, amount: bigint, account:
   await origin.simulateContract(call(asset, from, account, amount, delivery));
   return { request, delivery };
 }
-export const noCoins = (from: Side) => `You need some ${chainOf[from].nativeCurrency.symbol} on ${chainOf[from].name} for the fees`;
-export const needsFee = (from: Side, fees: bigint) => `Keep about ${short(fees)} ${chainOf[from].nativeCurrency.symbol} for the fees`;
 
 export const send = (asset: AssetId, from: Side, amount: bigint, account: Address, checked: Awaited<ReturnType<typeof check>>): Promise<Hash> =>
   writeContract(config, { ...call(asset, from, account, amount, checked.delivery), ...checked.request, chainId: chainOf[from].id });
 
 // ---------- following ----------
 
-export interface Transfer {
+export interface Transfer extends Sent {
   /** The first hash. Stays the same when the transaction is replaced. */
   id: Hash;
-  hash: Hash;
   /** Transfers stored before there was a choice have none; store.ts reads them as ETH, which they all were. */
   asset: AssetId;
   from: Side;
   /** In the smallest unit, as text so that it can be stored. */
   amount: string;
-  account: Address;
-  sentAt: number;
-  /** Known once the network has seen the transaction; finds a replacement with a higher fee. */
-  nonce?: number;
   /** The end of it. Absent while the transfer is on its way. */
   result?: 'arrived' | 'failed' | 'cancelled';
   deliveryHash?: Hash;
@@ -221,7 +202,11 @@ export async function readProgress(t: Transfer): Promise<Progress> {
   const origin = client(t.from), destination = client(other(t.from));
   // Asked of each RPC: one that has pruned an old receipt answers "nothing", which would leave the transfer waiting forever.
   const receipt = await fromAny(t.from, (rpc) => rpc.getTransactionReceipt({ hash: t.hash }).catch(missing(TransactionReceiptNotFoundError)));
-  if (!receipt) return { step: 'sending', learned: await findReplacement(t) };
+  if (!receipt) {
+    // A transfer has no deadline: one that the network does not know may still be sent again by the wallet, so it goes on waiting.
+    const found = await trace(t.from, t);
+    return { step: 'sending', learned: found && 'gone' in found ? undefined : found };
+  }
   if (receipt.status === 'reverted') return { step: 'sending', learned: { result: 'failed' } };
 
   const sent = parseEventLogs({ abi: dispatchAbi, logs: receipt.logs }).filter((log) => log.address.toLowerCase() === c.mailbox[t.from].toLowerCase());
@@ -241,25 +226,4 @@ export async function readProgress(t: Transfer): Promise<Progress> {
   }
   const finalized = await origin.getBlock({ blockTag: 'finalized' });
   return { step: finalized.number < receipt.blockNumber ? 'confirming' : 'delivering' };
-}
-
-/** In the wallet a waiting transaction can be sped up or cancelled. It then has another hash but the same nonce. */
-async function findReplacement(t: Transfer): Promise<Partial<Transfer> | undefined> {
-  const origin = client(t.from);
-  const tx = await fromAny(t.from, (rpc) => rpc.getTransaction({ hash: t.hash }).catch(missing(TransactionNotFoundError)));
-  if (tx) return t.nonce === undefined ? { nonce: tx.nonce } : undefined;
-  // RPCs behind one address can disagree for a moment, so wait before believing that it is gone.
-  if (t.nonce === undefined || Date.now() - t.sentAt < 60_000) return undefined;
-  if (await origin.getTransactionCount({ address: t.account }) <= t.nonce) return undefined;
-  const latest = await origin.getBlockNumber({ cacheTime: 0 });
-  const logs = await origin.getContractEvents({
-    address: router(t.asset, t.from), abi, eventName: 'SentTransferRemote', args: { recipient: pad(t.account) },
-    fromBlock: latest > 95n ? latest - 95n : 0n, toBlock: latest, // the QMS RPC allows 100 blocks
-  });
-  for (const { transactionHash } of logs) {
-    const found = await origin.getTransaction({ hash: transactionHash });
-    if (found.nonce === t.nonce && found.from.toLowerCase() === t.account.toLowerCase()) return { hash: transactionHash };
-  }
-  // Replaced by something that is not a transfer, or longer ago than we can search.
-  return Date.now() - t.sentAt < 10 * 60_000 ? { result: 'cancelled' } : undefined;
 }

@@ -30,6 +30,8 @@ export const qms = defineChain({
   nativeCurrency: { name: 'QMS', symbol: 'QMS', decimals: 18 },
   rpcUrls: { default: { http: rpcUrls.qms } },
   blockExplorers: { default: { name: 'QMSScan', url: 'https://testnet.qmsscan.io' } },
+  /** Several reads in one request. At the same address on nearly every network; wagmi then bundles what is read at the same moment. */
+  contracts: { multicall3: { address: '0xcA11bde05977b3631167028862bE2a173976CA11' } },
   testnet: true,
 });
 export const chainOf = { sepolia, qms };

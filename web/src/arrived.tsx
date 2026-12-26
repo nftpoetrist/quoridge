@@ -3,14 +3,22 @@ import { useEffect, useRef, useState } from 'react';
 import { Mark } from './mark.tsx';
 
 const SHOWN_MS = 9000;
+const LEAVES_MS = 200; // as in style.css
 
 /** Stays while the pointer or the keyboard is on it, and counts only while the page is in view. */
 export function Arrived({ text, onView, onClose }: { text: string; onView: () => void; onClose: () => void }) {
   const [held, setHeld] = useState(false);
   const [visible, setVisible] = useState(!document.hidden);
-  // The parent may render often; its newest close is used without starting the count again.
-  const close = useRef(onClose);
-  close.current = onClose;
+  /** What happens once the note has gone. */
+  const [leaving, leave] = useState<'close' | 'view'>();
+  // The parent may render often; what it wants now is used without starting the count again.
+  const then = useRef({ close: onClose, view: onView });
+  then.current = { close: onClose, view: onView };
+  useEffect(() => {
+    if (!leaving) return;
+    const timer = setTimeout(() => then.current[leaving](), LEAVES_MS);
+    return () => clearTimeout(timer);
+  }, [leaving]);
   useEffect(() => {
     const follow = () => setVisible(!document.hidden);
     document.addEventListener('visibilitychange', follow);
@@ -18,18 +26,18 @@ export function Arrived({ text, onView, onClose }: { text: string; onView: () =>
   }, []);
   useEffect(() => {
     if (held || !visible) return;
-    const timer = setTimeout(() => close.current(), SHOWN_MS);
+    const timer = setTimeout(() => leave('close'), SHOWN_MS);
     return () => clearTimeout(timer);
   }, [held, visible]);
   return (
-    <div className="pp-toast" role="status" onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)} onFocus={() => setHeld(true)} onBlur={() => setHeld(false)}>
+    <div className={`pp-toast${leaving ? ' leaving' : ''}`} role="status" onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)} onFocus={() => setHeld(true)} onBlur={() => setHeld(false)}>
       <Mark state="ok" />
       <div>
         <strong>{text}</strong>
         <span>Its transfer passport is ready</span>
       </div>
-      <button type="button" className="text-button" onClick={onView}>View</button>
-      <button type="button" className="pp-close" onClick={onClose} aria-label="Close">×</button>
+      <button type="button" className="text-button" onClick={() => leave('view')}>View</button>
+      <button type="button" className="pp-close" onClick={() => leave('close')} aria-label="Close">×</button>
     </div>
   );
 }

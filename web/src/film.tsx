@@ -77,7 +77,7 @@ export function Film({ scene, title, about, children }: { scene: Scene; title: s
       <div className="film-picture">
         <figcaption>{title}</figcaption>
         <button type="button" onClick={() => setPlaying(!playing)} aria-label={`${playing ? 'Pause' : 'Play'} the animation: ${title}`}>
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d={playing ? 'M5.5 4v8M10.5 4v8' : 'M5.5 3.8v8.4l6.6-4.2z'} /></svg>
+          <svg key={String(playing)} className="fade" viewBox="0 0 16 16" aria-hidden="true"><path d={playing ? 'M5.5 4v8M10.5 4v8' : 'M5.5 3.8v8.4l6.6-4.2z'} /></svg>
         </button>
         <canvas ref={canvas} role="img" aria-label={about} />
       </div>

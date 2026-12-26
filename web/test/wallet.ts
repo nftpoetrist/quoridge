@@ -2,8 +2,9 @@
 // Run: npm run build && npm test   (add a folder to save screenshots)
 import { spawn } from 'node:child_process';
 import { request } from 'node:http';
-import { decodeFunctionData, encodeFunctionResult, multicall3Abi, parseAbi, toHex, type Address, type Hex } from 'viem';
+import { decodeFunctionData, encodeFunctionResult, multicall3Abi, parseAbi, toFunctionSelector, toHex, type Address, type Hex } from 'viem';
 import { installWallet } from './fake-wallet.ts';
+import { alike, colors, crowded, gone, jumps, moving, patient, places, steps, stillness, watchTurn } from './page.ts';
 import { chromium, type BrowserContext, type Page } from 'playwright-core';
 
 const port = 4190;
@@ -26,7 +27,7 @@ interface Options {
 
 const ETH = 1_234_567_890_000_000_000n; // 1.23456789
 const QETH = 600_000_000_000_000n; // 0.0006
-const LIMIT = 4_999_999_999_999_968_000n; // what the real contracts hold instead of 5
+const LIMIT = 999_999_999_999_999_993_600n; // what the real ETH contracts hold instead of 1,000
 // Made-up contracts: a hook with a limit, and a security module with a limit and a pause switch.
 const at = (n: number) => `0x${String(n).padStart(40, '0')}` as Address;
 const abi = parseAbi([
@@ -37,15 +38,17 @@ const abi = parseAbi([
   'function quoteTransferRemote(uint32, bytes32, uint256) view returns ((address token, uint256 amount)[])',
   'function transferRemote(uint32, bytes32, uint256) payable returns (bytes32)',
 ]);
+const known = new Set(abi.map((entry) => toFunctionSelector(entry)));
 function contract(to: string, data: Hex | undefined): Hex | undefined {
   if (!data || data === '0x') return '0x'; // coins paid to an ordinary account
-  if (data.startsWith('0x82ad56cb')) { // wagmi bundles reads on Sepolia through Multicall3
+  if (data.startsWith('0x82ad56cb')) { // wagmi bundles reads through Multicall3
     const { args } = decodeFunctionData({ abi: multicall3Abi, data });
     return encodeFunctionResult({ abi: multicall3Abi, functionName: 'aggregate3', result: (args![0] as unknown as { target: Address; callData: Hex }[]).map((c) => {
       const returnData = contract(c.target, c.callData);
       return { success: !!returnData, returnData: returnData ?? '0x' };
     }) });
   }
+  if (!known.has(data.slice(0, 10) as Hex)) return undefined; // Qwap is not faked here, see swap.ts
   const { functionName } = decodeFunctionData({ abi, data });
   const limit = to.endsWith('2') || to.endsWith('4');
   const result = {
@@ -60,7 +63,7 @@ function answer(body: { method: string; id: number; params: any[] }, qms: boolea
   const answers: Record<string, () => unknown> = {
     eth_chainId: () => (qms ? QMS : SEPOLIA), eth_blockNumber: () => '0x10', eth_getBalance: () => toHex(ETH), eth_estimateGas: () => toHex(300_000),
     eth_gasPrice: () => toHex(1_000_000_000), eth_feeHistory: () => ({ oldestBlock: '0x7', baseFeePerGas: ['0x3b9aca00', '0x3b9aca00'], gasUsedRatio: [0.5], reward: [['0x3b9aca00']] }), eth_call: () => contract(body.params[0].to, body.params[0].data ?? body.params[0].input),
-    eth_getCode: () => '0x',
+    eth_getCode: () => '0x', eth_getTransactionReceipt: () => null, eth_getTransactionByHash: () => null,
     eth_getBlockByNumber: () => ({ number: '0x10', baseFeePerGas: toHex(1_000_000_000), transactions: [], timestamp: '0x1' }),
   };
   const result = answers[body.method]?.();
@@ -78,6 +81,7 @@ async function test(name: string, options: Options, run: (page: Page, is: (what:
   if (process.env.ONLY && !new RegExp(process.env.ONLY).test(name)) return; // ONLY='balance|docs' npm test
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
+  patient(page);
   page.setDefaultTimeout(8000);
   const problems: string[] = [];
   const is = (what: string, ok: unknown) => { if (!ok) problems.push(what); };
@@ -115,7 +119,11 @@ const submit = (page: Page) => page.locator('.submit');
 const wait = (page: Page, text: string) => page.locator('.submit', { hasText: text }).waitFor();
 const note = (page: Page, text: string) => page.locator('#note', { hasText: text }).waitFor();
 const calls = (page: Page): Promise<string[]> => page.evaluate(() => (window as any).fake.state.calls.map((call: any) => call.method));
-const balance = (page: Page, text: string) => page.locator('.amount-head span', { hasText: text }).waitFor();
+/** At the left end, which is what can be sent. */
+const balance = (page: Page, text: string) => page.locator('.end.left .balance', { hasText: text }).waitFor();
+/** The end of the card that belongs to this network. The sending one is on the left. */
+const endOf = (page: Page, side: 'sepolia' | 'qms') => page.locator('.end', { has: page.locator(`#assets-${side}`) });
+const reverse = (page: Page) => page.getByRole('button', { name: 'Reverse direction' }).click();
 const shot = async (page: Page, name: string) => { if (shots) { await page.waitForTimeout(400); await page.screenshot({ path: `${shots}/${name}.png` }); } };
 async function connect(page: Page, wallet = 'Fake One') {
   await submit(page).click();
@@ -151,8 +159,8 @@ await Promise.all([
     await shot(page, 'connected');
     await page.fill('#amount', '1.24');
     await note(page, 'You do not have enough SepoliaETH');
-    await page.fill('#amount', '5.000000000000000001');
-    await note(page, 'You can send up to 4.99999 SepoliaETH per day');
+    await page.fill('#amount', '1000.000000000000000001');
+    await note(page, 'You can send up to 999.99999 SepoliaETH per day');
     await page.fill('#amount', '');
     await page.locator('#amount').pressSequentially('1a,5e');
     is('letters were accepted', (await page.inputValue('#amount')) === '1.5');
@@ -162,23 +170,23 @@ await Promise.all([
   test('QMS can be chosen, and the Sepolia end, the unit, the balance and the note follow', {}, async (page, is) => {
     await connect(page);
     await balance(page, 'Balance 1.23456');
-    const sepoliaEnd = () => page.locator('.end.sepolia .pick .name').innerText().then((t) => t.replace(/\s+/g, ' '));
+    const sepoliaEnd = () => endOf(page, 'sepolia').locator('.pick .name').innerText().then((t) => t.replace(/\s+/g, ' '));
     is('the page does not open with SepoliaETH', (await sepoliaEnd()) === 'SepoliaETH Sepolia');
-    await page.locator('.end.qms .pick').click();
+    await endOf(page, 'qms').locator('.pick').click();
     const options = page.locator('#assets-qms button');
     is('wrong asset list', String(await options.allInnerTexts().then((all) => all.map((t) => t.replace(/\s+/g, ' ')))) === 'qETH Quoridge Sepolia ETH,QMS QMS Testnet');
     is('QMS is not open', await options.nth(1).isEnabled());
     await options.nth(1).click();
-    is('the list stayed open', await page.locator('#assets-qms').isHidden());
+    is('the list stayed open', await gone(page.locator('#assets-qms')));
     await note(page, '1 qQMS = 1 QMS');
     is(`the Sepolia end shows ${await sepoliaEnd()}`, (await sepoliaEnd()) === 'qQMS Sepolia');
-    is('wrong icons', await page.locator('.end.sepolia .pick use').getAttribute('href') === '#qqms' && await page.locator('.end.qms .pick use').getAttribute('href') === '#qms');
+    is('wrong icons', await endOf(page, 'sepolia').locator('.pick use').getAttribute('href') === '#qqms' && await endOf(page, 'qms').locator('.pick use').getAttribute('href') === '#qms');
     is('wrong unit', (await page.locator('#unit').innerText()) === 'qQMS');
     await balance(page, 'Balance 0.0006'); // the token's balanceOf
-    await page.locator('.end.qms .pick').click();
+    await endOf(page, 'qms').locator('.pick').click();
     is('QMS is not marked as chosen', await options.nth(1).getAttribute('aria-current') === 'true' && await options.nth(0).getAttribute('aria-current') === null);
     await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: 'Reverse direction' }).click();
+    await reverse(page);
     await note(page, '1 QMS = 1 qQMS');
     await balance(page, 'Balance 1.23456'); // the coin itself
     await page.fill('#amount', '1.2');
@@ -186,20 +194,20 @@ await Promise.all([
     await page.locator('.submit:enabled', { hasText: 'Bridge' }).waitFor();
     await page.fill('#amount', '1.24');
     await note(page, 'You do not have enough QMS');
-    await page.fill('#amount', '5.000000000000000001');
-    await note(page, 'You can send up to 4.99999 QMS per day'); // the fake RPC has one limit for everything
+    await page.fill('#amount', '1000.000000000000000001');
+    await note(page, 'You can send up to 999.99999 QMS per day'); // the fake RPC has one limit for everything
     await shot(page, 'qms');
-    await page.locator('.end.qms .pick').click();
+    await endOf(page, 'qms').locator('.pick').click();
     await options.nth(0).click();
-    await note(page, 'You can send up to 4.99999 qETH per day');
+    await note(page, 'You can send up to 999.99999 qETH per day');
     is('the Sepolia end did not go back', (await sepoliaEnd()) === 'SepoliaETH Sepolia');
   }),
   test('the Sepolia end has the same list, and choosing there sets the QMS Testnet end too', {}, async (page, is) => {
     await connect(page);
     await balance(page, 'Balance 1.23456');
-    const end = (side: string) => page.locator(`.end.${side} .pick .name`).innerText().then((t) => t.replace(/\s+/g, ' '));
+    const end = (side: 'sepolia' | 'qms') => endOf(page, side).locator('.pick .name').innerText().then((t) => t.replace(/\s+/g, ' '));
     is(`wrong ends ${await end('sepolia')} | ${await end('qms')}`, (await end('sepolia')) === 'SepoliaETH Sepolia' && (await end('qms')) === 'qETH QMS Testnet');
-    await page.locator('.end.sepolia .pick').click();
+    await endOf(page, 'sepolia').locator('.pick').click();
     const options = page.locator('#assets-sepolia button');
     is('wrong asset list', String(await options.allInnerTexts().then((all) => all.map((t) => t.replace(/\s+/g, ' ')))) === 'SepoliaETH Sepolia,qQMS Quoridge QMS');
     is('wrong icons in the list', String(await page.locator('#assets-sepolia use').evaluateAll((all) => all.map((u) => u.getAttribute('href')))) === '#eth,#qqms');
@@ -215,29 +223,233 @@ await Promise.all([
     is(`the chosen entry does not change under the pointer: ${chosen} -> ${chosenHovered}`, chosenHovered.split('|')[0] !== chosen.split('|')[0] && chosenHovered.split('|')[1] === chosen.split('|')[1]);
     is('the other entry stays lit after the pointer left', (await look(1)) === other);
     // Opening one list closes the other.
-    await page.locator('.end.qms .pick').click();
-    is('both lists are open', await page.locator('#assets-sepolia').isHidden() && await page.locator('#assets-qms').isVisible());
-    await page.locator('.end.sepolia .pick').click();
+    await endOf(page, 'qms').locator('.pick').click();
+    is('both lists are open', await gone(page.locator('#assets-sepolia')) && await page.locator('#assets-qms').isVisible());
+    await endOf(page, 'sepolia').locator('.pick').click();
     await options.nth(1).click();
-    is('the list stayed open', await page.locator('#assets-sepolia').isHidden());
+    is('the list stayed open', await gone(page.locator('#assets-sepolia')));
     await note(page, '1 qQMS = 1 QMS');
     is(`wrong ends ${await end('sepolia')} | ${await end('qms')}`, (await end('sepolia')) === 'qQMS Sepolia' && (await end('qms')) === 'QMS QMS Testnet');
-    is('wrong icons', await page.locator('.end.sepolia .pick use').getAttribute('href') === '#qqms' && await page.locator('.end.qms .pick use').getAttribute('href') === '#qms');
-    await page.locator('.end.qms .pick').click();
+    is('wrong icons', await endOf(page, 'sepolia').locator('.pick use').getAttribute('href') === '#qqms' && await endOf(page, 'qms').locator('.pick use').getAttribute('href') === '#qms');
+    await endOf(page, 'qms').locator('.pick').click();
     is('the QMS Testnet list does not show QMS as chosen', await page.locator('#assets-qms button').nth(1).getAttribute('aria-current') === 'true');
     await page.keyboard.press('Escape');
-    is('Escape did not close the list', await page.locator('#assets-qms').isHidden());
+    is('Escape did not close the list', await gone(page.locator('#assets-qms')));
     await shot(page, 'sepolia-list');
     await page.setViewportSize({ width: 375, height: 800 });
-    await page.locator('.end.sepolia .pick').click();
+    await endOf(page, 'sepolia').locator('.pick').click();
     is('too wide at 375', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await shot(page, 'sepolia-list-375');
+  }),
+  test('turning the direction around moves both ends in a line to the other side, and the colors of the page follow', {}, async (page, is) => {
+    const same = (what: string, a: unknown, b: unknown) => is(`${what}: ${JSON.stringify(a)}, not ${JSON.stringify(b)}`, JSON.stringify(a) === JSON.stringify(b));
+    const shown = () => page.locator('.end').evaluateAll((ends) => ends.map((end) => ['.role', '.pick strong', '.line', '.balance'].map((part) => end.querySelector(part)!.textContent!.trim()).join(' ')));
+    const [out, back] = [['From SepoliaETH Sepolia Balance 1.234567Max', 'To qETH QMS Testnet Balance 0.0006'], ['From qETH QMS Testnet Balance 0.0006Max', 'To SepoliaETH Sepolia Balance 1.234567']];
+    await connect(page);
+    await balance(page, 'Balance 1.234567');
+    await page.locator('.end.right .balance', { hasText: 'Balance 0.0006' }).waitFor();
+    same('it opens with', await shown(), out);
+    await stillness(page);
+    const start = await places(page);
+    const before = await colors(page);
+    is(`Sepolia is not blue on the left: ${JSON.stringify(before)}`, before.left > before.right + 0.3 && before.ends[0] !== before.ends[1]);
+    same('the movement', await watchTurn(page, () => reverse(page)), []);
+    // Both balances came along at once.
+    same('turned', await shown(), back);
+    is('the unit did not follow', (await page.locator('#unit').innerText()) === 'qETH');
+    await page.waitForTimeout(1500);
+    const after = await colors(page);
+    is(`Sepolia is not blue on the right: ${JSON.stringify(after)}`, Math.abs(after.right - before.left) < 0.06 && Math.abs(after.left - before.right) < 0.06);
+    same('the ends', after.ends, [...before.ends].reverse());
+    await shot(page, 'turned');
+    // Pressed again and again it ends where it should.
+    for (let i = 0; i < 5; i++) { await reverse(page); await page.waitForTimeout(80); }
+    await stillness(page);
+    same('the places after five more', await places(page), start);
+    await page.waitForTimeout(1500);
+    is('the colors after five more are not those of the start', alike(await colors(page), before));
+    await reverse(page);
+    await page.waitForTimeout(1500);
+    // Without motion everything simply changes.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await reverse(page);
+    is('it moves although motion is not wanted', await moving(page) === 0);
+    await page.waitForTimeout(100);
+    is('the colors without motion are not those of the start', alike(await colors(page), before));
+    for (const width of [320, 360, 390, 539, 540, 768, 1280]) same(`at ${width}`, await crowded(page, width), []);
+    // More than there is on the other side: the rows of the fees go, and the card does not jump to its new place.
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.fill('#amount', '1.2');
+    await page.locator('.facts dd', { hasText: /^0\.\d+ SepoliaETH$/ }).waitFor();
+    await page.waitForTimeout(100); // the rows have to be drawn before they can glide
+    await stillness(page);
+    const typed = await places(page);
+    await page.evaluate(() => { (document.querySelector('.reverse') as HTMLElement).click(); return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))); });
+    const first = await places(page, 0);
+    is('the rows of the fees are still there', !await page.locator('.facts').count());
+    is(`the card jumps: ${JSON.stringify(typed)}, then ${JSON.stringify(first)}`, Object.entries(typed).every(([name, [left, top]]) => Math.abs(first[name]![0] - left) <= 1 && Math.abs(first[name]![1] - top) <= 1));
+    await page.evaluate(() => document.getAnimations().forEach((animation) => { if (['turn', 'glide'].includes(animation.id)) animation.finish(); }));
+    await reverse(page);
+    await page.fill('#amount', '');
+    await stillness(page);
+    // Another asset changes both ends where they are.
+    await endOf(page, 'qms').locator('.pick').click();
+    await page.locator('#assets-qms button').nth(1).click();
+    await balance(page, 'Balance 0.0006');
+    same('with QMS', await shown(), ['From qQMS Sepolia Balance 0.0006Max', 'To QMS QMS Testnet Balance 1.234567']);
+    for (const width of [320, 360, 390, 539, 540, 768, 1280]) same(`at ${width}`, await crowded(page, width), []);
+  }),
+  test('old transfers are looked up now and then, new ones all the time, and all of them can be opened', {}, async (page, is) => {
+    let asked: string[] = [];
+    page.on('request', (request) => { const body = request.url().startsWith('http://localhost') ? undefined : request.postDataJSON(); if (body?.method === 'eth_getTransactionReceipt') asked.push(body.params[0].slice(-1)); });
+    const hash = (n: number) => `0x${String(n).repeat(64)}`;
+    // 1 is new, 2 is two hours old, and the others are from days ago.
+    await page.evaluate((list) => localStorage.setItem('quoridge.transfers', list), JSON.stringify([1, 2, 3, 4, 5, 6, 7].map((n) => ({ id: hash(n), hash: hash(n), asset: 'ETH', from: 'sepolia', amount: `${n}000000000000000000`, account: A, sentAt: Date.now() - [0, 0, 7_200_000][Math.min(n, 2)]! - (n > 2 ? n * 86_400_000 : 0) }))));
+    await page.clock.install();
+    await page.reload();
+    const entries = page.locator('.transfers button');
+    await entries.first().waitFor();
+    await page.waitForTimeout(2500);
+    is(`not every transfer is looked up when the page opens: ${asked}`, new Set(asked).size === 7);
+    const after = async (seconds: number) => { asked = []; await page.clock.fastForward(seconds * 1000); await page.waitForTimeout(1500); return [...new Set(asked)].sort().join(''); };
+    same('looked up after 5 s', await after(5), '1');
+    same('looked up after a minute more', await after(61), '12');
+    same('looked up after five minutes more', await after(301), '1234567');
+    // Three of them are shown at first. The oldest one opens, and the list is still open afterwards.
+    same('entries at first', await entries.count(), 3);
+    const more = page.locator('.more');
+    soft('the whole list opens', await steps(page, () => (document.querySelector('.more') as HTMLElement).click(), { height: ['main .card', 'height'] }), { height: 100 });
+    same('entries on request', await entries.count(), 7);
+    is('it does not scroll by itself', await page.evaluate(() => { const list = document.querySelector('.transfers')!; return list.scrollHeight > list.clientHeight && list.clientHeight < 260; }));
+    await entries.nth(6).click();
+    await page.locator('.sum', { hasText: '7 SepoliaETH' }).waitFor();
+    same('looked up after 16 s with its card open', (await after(16)).includes('7'), true);
+    await page.getByRole('button', { name: 'New transfer' }).click();
+    same('entries after a look at one', await entries.count(), 7);
+    await more.click();
+    same('entries after closing the list', await entries.count(), 3);
+    same('the button', await more.innerText(), 'Show all 7 ');
+    for (const width of [320, 390]) { await page.setViewportSize({ width, height: 700 }); is(`too wide at ${width}`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)); }
+
+    function same(what: string, found: unknown, expected: unknown) { is(`${what}: ${found}, not ${expected}`, String(found).trim() === String(expected).trim()); }
+    function soft(what: string, seen: Awaited<ReturnType<typeof steps>>, least: Record<string, number>) { const found = jumps(seen, least); is(`${what}: ${found}`, !found.length); }
+  }),
+  test('a card that grows beyond the window neither rebuilds the background with every frame nor cuts off an open list', {}, async (page, is) => {
+    await page.addInitScript(() => {
+      const { get, set } = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width')!;
+      (window as any).built = 0;
+      Object.defineProperty(HTMLCanvasElement.prototype, 'width', { get, set(value) { if (this.id === 'grid') (window as any).built++; set!.call(this, value); } });
+    });
+    await page.setViewportSize({ width: 1366, height: 640 });
+    await page.reload();
+    await connect(page);
+    await balance(page, 'Balance 1.234567');
+    await page.waitForTimeout(3000); // the ripple of the opening
+    await page.mouse.move(200, 330);
+    await page.waitForTimeout(800);
+    /** Types while the page is watched: the least light under the pointer, how often the canvases were made, and whether the card cut off what reaches out of it. */
+    const typing = (value: string, pick?: boolean) => page.evaluate(async ([value, pick]) => {
+      const tiles = (document.getElementById('tiles') as HTMLCanvasElement).getContext('2d')!, card = document.querySelector<HTMLElement>('main .card')!, input = document.getElementById('amount') as HTMLInputElement;
+      const light = () => { const { data } = tiles.getImageData(150, 280, 100, 100); let sum = 0; for (let i = 3; i < data.length; i += 4) sum += data[i]!; return sum; };
+      const before = light(), first = card.clientHeight, built = (window as any).built;
+      let least = 1, cut = false;
+      if (pick) (document.querySelector('.assets:not([hidden]) [aria-current]') as HTMLElement).click(); // the list closes at the same moment
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      const end = performance.now() + 700;
+      while (performance.now() < end) {
+        await new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
+        least = Math.min(least, light() / before);
+        cut ||= getComputedStyle(card).overflow !== 'visible' && [...card.querySelectorAll('.assets')].some((list) => getComputedStyle(list).display !== 'none');
+      }
+      const { bottom } = document.getElementById('grid')!.getBoundingClientRect();
+      return { grew: card.clientHeight - first, least, built: (window as any).built - built, cut, covered: bottom >= document.querySelector('.stage')!.getBoundingClientRect().bottom };
+    }, [value, pick] as const);
+    const come = await typing('1'), go = await typing('');
+    is(`the background is made anew: ${JSON.stringify([come, go])}`, come.grew > 60 && go.grew < -60 && come.built <= 1 && go.built === 0 && come.covered && go.covered);
+    is(`the light goes out: ${JSON.stringify([come, go])}`, come.least > 0.9 && go.least > 0.9);
+    const pick = page.locator('.end.left .pick');
+    await pick.click();
+    const open = await typing('1');
+    await page.waitForTimeout(300);
+    const closing = await typing('', true);
+    is(`a list is cut off: ${JSON.stringify([open, closing])}`, open.grew > 60 && closing.grew < -60 && !open.cut && !closing.cut);
+  }),
+  test('a look at About does not forget that Swap was open', {}, async (page, is) => {
+    const mode = () => page.locator('.modes').getAttribute('data-mode');
+    await page.locator('.modes button', { hasText: 'Swap' }).click();
+    await page.getByRole('link', { name: 'About' }).first().click();
+    await page.waitForFunction(() => location.hash === '#about');
+    await page.reload();
+    is('a reload at #about opens the bridge', await mode() === 'swap');
+    await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }));
+    await page.locator('.modes button', { hasText: 'Bridge' }).click();
+    is('the bridge keeps #about in the address', new URL(page.url()).hash === '');
+    await page.reload();
+    is('a reload after choosing the bridge opens the swap', await mode() === 'bridge');
+    await page.goBack(); // to the entry of the history that was the swap
+    await page.locator('.modes[data-mode="swap"]').waitFor();
+    // Somebody who opens a link to About has never seen the swap.
+    const other = await page.context().newPage();
+    await other.goto(`${url}#about`);
+    is('a link to About opens the swap', await other.locator('.modes').getAttribute('data-mode') === 'bridge');
+    await other.close();
+  }),
+  test('nothing jumps: lists, the height of the card and the navbar change softly', {}, async (page, is) => {
+    const soft = (what: string, seen: Awaited<ReturnType<typeof steps>>, least: Record<string, number>) => { const found = jumps(seen, least); is(`${what}: ${found}`, !found.length); };
+    await wait(page, 'Connect wallet');
+    for (const width of [320, 390, 539, 540, 1280]) { const found = await crowded(page, width); is(`without a wallet: ${found}`, !found.length); }
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForTimeout(500);
+    const faucet = () => (document.querySelector('.faucets button') as HTMLElement).click();
+    const opened = await steps(page, faucet, { list: ['#faucets', 'opacity'] });
+    soft('the faucets open', opened, { list: 1 });
+    const closed = await steps(page, faucet, { list: ['#faucets', 'opacity'] });
+    soft('the faucets close', closed, { list: 1 });
+    is('the faucets are still there', closed.list!.last === 0 && await page.locator('#faucets').isHidden());
+    soft('an asset list opens', await steps(page, () => (document.querySelector('.end.left .pick') as HTMLElement).click(), { list: ['.end.left .assets', 'opacity'] }), { list: 1 });
+    await page.keyboard.press('Escape');
+    // The navbar: "Connect wallet" becomes the shorter address, and what is beside it starts from where it was.
+    const link = () => page.locator('.about-link').evaluate((e) => e.getBoundingClientRect().left);
+    const before = await link();
+    await page.evaluate(() => { const animate = Element.prototype.animate; Element.prototype.animate = function (...how) { const move = animate.apply(this, how); if (this.classList.contains('about-link')) { (window as any).link = this.getBoundingClientRect().left; } return move; }; });
+    await connect(page);
+    await page.locator('.account').waitFor();
+    await page.waitForTimeout(700);
+    const first: number = await page.evaluate(() => (window as any).link);
+    is(`the navbar jumps from ${before} to ${first}, and ends at ${await link()}`, Math.abs(first - before) < 1 && await link() - before > 5);
+    // The rows of the fees come and go with the amount.
+    await balance(page, 'Balance 1.234567');
+    const type = (value: string) => new Function(`const input = document.querySelector('#amount'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '${value}'); input.dispatchEvent(new Event('input', { bubbles: true }));`) as () => void;
+    const card = { height: ['main .card', 'height'], top: ['main .card', 'top'], button: ['.submit', 'top'] } as Parameters<typeof steps>[2];
+    soft('the fees come', await steps(page, type('1'), card), { height: 40, top: 20, button: 20 });
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('main .card')!).overflow === 'visible'); // lists may reach out of it again
+    // Changed again right in the middle, it goes on from there.
+    const half = await steps(page, type(''), card, 200);
+    const again = await steps(page, type('1'), card);
+    is(`it jumps when it is changed on its way: ${JSON.stringify([half, again])}`, half.height!.way > 20 && half.height!.way < 80 && Math.abs(again.height!.before - half.height!.last) < 1 && again.height!.step < 20 && again.top!.step < 10);
+    soft('the fees go', await steps(page, type(''), card), { height: 40, top: 20, button: 20 });
+    // Without motion everything is there at once.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const at = await steps(page, type('1'), card);
+    is(`it moves although motion is not wanted: ${JSON.stringify(at)}`, at.height!.way > 40 && at.height!.step === at.height!.way);
+    is('a list moves although motion is not wanted', (await steps(page, faucet, { list: ['#faucets', 'opacity'] })).list!.step === 1);
+  }),
+  test('a passport of the way back has QMS Testnet on the left, in the line and behind the card', { down: /./ }, async (page, is) => {
+    for (const [from, line] of [['qms', 'QMS Testnet Sepolia'], ['sepolia', 'Sepolia QMS Testnet']] as const) {
+      await page.goto(`${url}passport?from=${from}&tx=0x${'1'.repeat(64)}`);
+      await page.locator('.pp-lane').waitFor();
+      is('wrong line', (await page.locator('.pp-lane').innerText()).replace(/\s+/g, ' ').trim() === line);
+      const { left, right } = await colors(page);
+      is(`wrong colors from ${from}: ${left}, ${right}`, from === 'qms' ? right > left + 0.3 : left > right + 0.3);
+    }
   }),
   test('the pointer stays an arrow over text, a hand over what can be clicked, and a text cursor only in the amount', {}, async (page, is) => {
     const cursor = (selector: string) => page.locator(selector).first().evaluate((e) => getComputedStyle(e).cursor);
     await page.locator('#note').waitFor();
-    for (const selector of ['#note', '.amount-head label', '#about p', '.strip-name']) is(`${selector}: ${await cursor(selector)}`, (await cursor(selector)) === 'default');
-    for (const selector of ['.end.sepolia .pick', '.connect', '.strip nav a']) is(`${selector}: ${await cursor(selector)}`, (await cursor(selector)) === 'pointer');
+    for (const selector of ['#note', '.amount label', '#about p', '.strip-name']) is(`${selector}: ${await cursor(selector)}`, (await cursor(selector)) === 'default');
+    for (const selector of ['.end.left .pick', '.connect', '.strip nav a']) is(`${selector}: ${await cursor(selector)}`, (await cursor(selector)) === 'pointer');
     is('the amount has no text cursor', (await cursor('#amount')) === 'text');
     await page.goto(`${url}docs.html`);
     for (const selector of ['.prose p', '.prose h2', '.prose td', '.prose code']) is(`docs ${selector}: ${await cursor(selector)}`, (await cursor(selector)) === 'default');
@@ -258,7 +470,7 @@ await Promise.all([
   test('QMS is added to a wallet that does not know it, only when Bridge is pressed', { sends: true }, async (page, is) => {
     await connect(page);
     await balance(page, '1.23456');
-    await page.getByRole('button', { name: 'Reverse direction' }).click();
+    await reverse(page);
     await balance(page, 'Balance 0.0006');
     await wait(page, 'Enter an amount');
     await page.waitForTimeout(300);
@@ -277,7 +489,7 @@ await Promise.all([
   test('declining the network change is explained and sends nothing', { known: [SEPOLIA, QMS], sends: true }, async (page, is) => {
     await connect(page);
     await page.locator('.account').waitFor();
-    await page.getByRole('button', { name: 'Reverse direction' }).click();
+    await reverse(page);
     await balance(page, 'Balance 0.0006');
     await page.fill('#amount', '0.0001');
     await page.evaluate(() => { (window as any).fake.reject = { wallet_switchEthereumChain: 4001 }; });
@@ -346,7 +558,7 @@ await Promise.all([
       const look = () => {
         const line = document.querySelector('.balance'), max = line?.querySelector('button');
         if (line) {
-          const state = `${line.firstChild!.textContent === 'Balance ' ? line.textContent!.replace('Max', '') : line.firstChild!.textContent} | Max ${max ? `at ${Math.round(max.getBoundingClientRect().left)}${max.disabled ? ' waiting' : ''}` : 'missing'}`;
+          const state = `${line.textContent!.replace('Max', '')} | Max ${max ? `at ${Math.round(max.getBoundingClientRect().left)}${max.disabled ? ' waiting' : ''}` : 'missing'}`;
           if (w.seen.at(-1) !== state) w.seen.push(state);
         }
         w.frame = requestAnimationFrame(look);
@@ -359,7 +571,7 @@ await Promise.all([
     /** The tab was in the background for a while, and is opened again. */
     const comeBack = (seconds: number) => page.evaluate((ms) => { const now = Date.now; Date.now = () => now() + ms; document.dispatchEvent(new Event('visibilitychange', { bubbles: true })); }, seconds * 1000);
     await connect(page);
-    await page.locator('.balance').waitFor();
+    await page.locator('.end.left .balance').waitFor();
     await watch();
     await max.waitFor();
     await page.waitForTimeout(500);
@@ -379,9 +591,9 @@ await Promise.all([
     outage.off = true;
     await wentBy(20);
     await page.waitForTimeout(12_000); // all retries have failed
-    is(`the balance went away: ${await page.locator('.balance').textContent()}`, (await page.locator('.balance').textContent()) === 'Balance 1.23456Max');
+    is(`the balance went away: ${await page.locator('.end.left .balance').textContent()}`, (await page.locator('.end.left .balance').textContent()) === 'Balance 1.234567Max');
     await wentBy(120);
-    await page.locator('.balance', { hasText: 'Balance unavailable' }).waitFor({ timeout: 25_000 });
+    await page.locator('.end.left .balance', { hasText: 'Balance unavailable' }).waitFor({ timeout: 25_000 });
     is('Max can be pressed without a balance', !await page.locator('.balance button:enabled').count());
     outage.off = false;
     await wentBy(20);
@@ -393,7 +605,7 @@ await Promise.all([
     cut.off = true;
     await page.context().setOffline(true);
     await page.evaluate(() => { const now = Date.now; Date.now = () => now() + 120_000; document.dispatchEvent(new Event('visibilitychange', { bubbles: true })); });
-    await page.locator('.balance', { hasText: 'Balance unavailable' }).waitFor({ timeout: 25_000 });
+    await page.locator('.end.left .balance', { hasText: 'Balance unavailable' }).waitFor({ timeout: 25_000 });
     is('Max can be pressed without a balance', !await page.locator('.balance button:enabled').count());
     cut.off = false;
     await page.context().setOffline(false);
@@ -413,10 +625,10 @@ await Promise.all([
     await links.last().click({ trial: true }); // nothing covers it
     await shot(page, 'faucets');
     await page.keyboard.press('Escape');
-    is('Escape does not close it', !(await links.first().isVisible()));
+    is('Escape does not close it', await gone(links.first()));
     await button.click();
     await page.locator('#note').click();
-    is('a click elsewhere does not close it', !(await links.first().isVisible()));
+    is('a click elsewhere does not close it', await gone(links.first()));
   }),
   test('the strip with the QMS links stays in view', {}, async (page, is) => {
     const strip = page.locator('.strip');
@@ -519,6 +731,54 @@ await Promise.all([
       await page.waitForTimeout(500);
     }
   }),
+  test('the docs lie on the right of the bridge: the view glides there and back, the navbar stays, and no words lie over others', {}, async (page, is) => {
+    // Stops the change of page as soon as it is ready, so that it can be looked at in the middle.
+    await page.addInitScript(() => addEventListener('pagereveal', async (event) => {
+      const change = (event as any).viewTransition;
+      if (!change) return;
+      await change.ready;
+      const moves = document.getAnimations().filter((move) => (move.effect as KeyframeEffect).pseudoElement?.startsWith('::view-transition'));
+      for (const move of moves) { move.pause(); move.currentTime = 190; }
+      const read = (part: string) => getComputedStyle(document.documentElement, `::view-transition-${part}`);
+      const place = (part: string) => new DOMMatrix(read(part).transform).e / innerWidth;
+      const seen = (part: string) => Number(read(part).opacity);
+      (window as any).middle = {
+        old: place('old(root)'), new: place('new(root)'),
+        gone: seen('old(action-label)'), to_come: seen('new(action-label)'), bar: place('group(navbar)') - (innerWidth - Math.min(1120, innerWidth - 40)) / 2 / innerWidth,
+      };
+      for (const move of moves) move.play();
+    }));
+    const middle = async () => { const found = await (await page.waitForFunction(() => (window as any).middle)).jsonValue(); await stillness(page); return found; };
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 800 });
+      for (const [name, act, side] of [
+        ['to the docs', () => page.getByRole('link', { name: 'Docs', exact: true }).click(), 1],
+        ['back', () => page.getByRole('link', { name: 'Open bridge' }).click(), -1],
+        ['to the docs again', () => page.getByRole('link', { name: 'Docs', exact: true }).click(), 1],
+        ['with the back button', () => page.goBack(), -1],
+      ] as const) {
+        await act();
+        await page.waitForURL(side === 1 ? /docs/ : /4190\/$/);
+        const m = await middle();
+        // The two pictures are one surface: always exactly one width apart, with the docs on the right.
+        is(`${name} at ${width}: ${JSON.stringify(m)}`, Math.abs(m.new - m.old - side) < 0.01 && m.old * side < -0.1 && m.old * side > -0.9 && m.gone < 0.01 && m.to_come < 0.01 && Math.abs(m.bar) < 0.01);
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+    // Pressed while the page still glides, a button works.
+    await page.getByRole('link', { name: 'Docs', exact: true }).click();
+    await page.waitForURL(/docs/);
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
+    const { x, y } = await page.locator('.contents a[href="#trust"]').evaluate((e) => { const box = e.getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; });
+    await page.mouse.click(x, y);
+    is('a press goes nowhere while the page glides', await page.waitForURL(/#trust$/, { timeout: 1500 }).then(() => true, () => false));
+    // Without motion the page simply opens.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.evaluate(() => { delete (window as any).middle; });
+    await page.getByRole('link', { name: 'Open bridge' }).click();
+    await page.locator('.card').waitFor();
+    is('it glides with reduced motion', await page.evaluate(() => (window as any).middle === undefined));
+  }),
   test('the docs open from the navbar, and every entry leads to its section', {}, async (page, is, context) => {
     await page.getByRole('link', { name: 'Docs', exact: true }).click();
     await page.getByRole('heading', { name: 'Quoridge Docs' }).waitFor();
@@ -528,13 +788,49 @@ await Promise.all([
     for (const id of ['#trust', '#measurements', '#overview']) {
       await page.locator(`.contents a[href="${id}"]`).click();
       await page.locator(`.contents a[href="${id}"][aria-current]`).waitFor();
-      is(`${id} is not in view`, await page.locator(`${id} :is(h1, h2)`).evaluate((h) => { const { top, bottom } = h.getBoundingClientRect(); return top < innerHeight && bottom > 0; }));
+      // The page scrolls smoothly, and the entry is marked before it has come to rest.
+      const inView = page.waitForFunction((selector) => { const { top, bottom } = document.querySelector(selector)!.getBoundingClientRect(); return top < innerHeight && bottom > 0; }, `${id} :is(h1, h2)`);
+      is(`${id} is not in view`, await inView.then(() => true, () => false));
     }
+    // The point on the line beside the contents stands at the entry, in the column of a wide screen and under it in the row of a phone.
+    const off = () => page.evaluate(() => {
+      const entry = document.querySelector('.contents [aria-current]')!.getBoundingClientRect(), line = document.querySelector('.way')!, box = line.getBoundingClientRect();
+      const { a, e, f } = new DOMMatrix(getComputedStyle(line, '::after').transform);
+      return innerWidth < 1024 ? Math.abs(box.x + e - entry.x) + Math.abs(a - entry.width) : Math.abs(box.y + f - (entry.y + entry.height / 2));
+    });
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 800 });
+      for (const id of ['#checks', '#overview']) {
+        await page.evaluate((id) => document.querySelector(id)!.scrollIntoView({ behavior: 'instant' }), id);
+        await page.locator(`.contents a[href="${id}"][aria-current]`).waitFor();
+        await stillness(page);
+        // The row scrolls sideways as smoothly as the page.
+        is(`at ${width} the point is not at ${id}: ${await off()} px`, await page.waitForTimeout(500).then(off) < 1.5);
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+    // What is folded opens softly, also with the keyboard, and closes again.
+    const folded = page.locator('#passport .deeper').first(), height = async () => (await folded.boundingBox())!.height, low = await height();
+    await folded.locator('summary').focus();
+    await page.keyboard.press('Enter');
+    const midway = await folded.evaluate((e) => new Promise<number>((done) => setTimeout(() => done(e.getBoundingClientRect().height), 120)));
+    await stillness(page);
+    const high = await height();
+    is(`opening jumps: ${low}, ${midway}, ${high}`, high > low + 100 && midway > low + 1 && midway < high - 1);
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(700); // the browser does not list this movement while it closes
+    is(`it does not close: ${low}, ${await height()}`, Math.abs(await height() - low) < 1);
+    // The text is there without the script too.
+    const plain = await (await context.browser()!.newContext({ javaScriptEnabled: false })).newPage();
+    await plain.goto(`${url}docs`);
+    is('without a script something is missing', await plain.locator('.prose section').count() === sections.length && await plain.locator('.addresses a').count() > 0 && await plain.locator('.way').count() === 0);
+    await plain.context().close();
     is('a placeholder was not filled in', !/<!-- (part|contracts)/.test(await page.content()));
     const addresses = await page.locator('.addresses a').evaluateAll((all) => all.map((a) => (a as HTMLAnchorElement).href));
-    // Four per network (a router of each coin, the Mailbox, the PQ module), five once the delivery fee is live
-    const half = addresses.length / 2;
-    is(`wrong address links ${addresses}`, [8, 10].includes(addresses.length) && new Set(addresses).size === addresses.length
+    // Four per network (a router of each coin, the Mailbox, the PQ module), five once the delivery fee is live. Then
+    // Qwap's router and its four tokens.
+    const half = (addresses.length - 5) / 2;
+    is(`wrong address links ${addresses}`, [4, 5].includes(half) && new Set(addresses).size === addresses.length
       && addresses.every((href, i) => href.startsWith(i < half ? 'https://sepolia.etherscan.io/address/0x' : 'https://testnet.qmsscan.io/address/0x')));
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await page.locator('.copy').first().click();

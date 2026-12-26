@@ -233,7 +233,7 @@ const takes: Record<string, () => Promise<void>> = {
     await t.run(0.35); await t.move('[role=dialog] button[data-testid^="rk-wallet-option"]', 0.6); t.mark('wallet'); await t.click();
     await t.until('.account'); t.mark('connected'); await t.run(0.4); t.show('nav', 'card'); await t.run(0.2);
     t.show('card');
-    await t.move('.end.qms .pick', 0.7, 0.6, 0.5); t.mark('list'); await t.click(); await t.run(0.3); await t.box('list', '#assets-qms');
+    await t.move('.end.right .pick', 0.7, 0.6, 0.5); t.mark('list'); await t.click(); await t.run(0.3); await t.box('list', '#assets-qms');
     await t.move('#assets-qms li:nth-child(2) button', 0.5, 0.45); await t.run(0.25); t.mark('chosen'); await t.click(); await t.run(0.4);
     await t.move('.reverse', 0.6, 0.5, 0.55); t.mark('flip'); await t.click(); await t.run(0.7); await t.box('route', '.route');
     await t.move('#amount', 0.6, 0.1, 0.55); t.mark('amount'); await t.click(); await t.run(0.25);

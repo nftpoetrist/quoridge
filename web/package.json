@@ -10,7 +10,8 @@
     "build": "tsc --noEmit && vite build",
     "serve": "node serve.ts",
     "test": "node test/wallet.ts",
-    "test:transfer": "node test/transfer.ts"
+    "test:transfer": "node test/transfer.ts",
+    "test:swap": "node test/quote.ts && node test/swap.ts"
   },
   "dependencies": {
     "@noble/hashes": "1.8.0",

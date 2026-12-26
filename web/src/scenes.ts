@@ -371,7 +371,7 @@ const POINTS: ((pen: Pen, u: number, next: number, cx: number, cy: number, k: nu
     pen.tick(cx + r * 0.72, cy + r * 0.64, 19, go(u, TURN + 1.5, 0.35));
   },
   // A wallet and the owner key, each with one ring; then a second kind of ring goes through the first.
-  (pen, u, next, cx, cy, k) => {
+  (pen, u, _, cx, cy, k) => {
     [-1, 1].forEach((side) => {
       const x = cx + side * 112 * Math.max(k, 0.9), r = 52 * Math.min(1, k + 0.08), second = go(u, TURN + (side + 1) * 0.12, 0.9), apart = 15 * k * second;
       const ring = (dx: number, color: string, from: number, to: number, width = 5) => { const p = new Path2D(); p.arc(x + dx, cy - 6, r, from, to); pen.stroke(p, color, { width }); };

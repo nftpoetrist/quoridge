@@ -21,28 +21,23 @@ main:has(.card.passport) { padding-top: 98px; }
 .passport .sum.pp-loading { color: var(--muted); font-size: 18px; font-weight: 400; letter-spacing: 0; min-height: 36px; padding-top: 8px; }
 .passport .pp-retry { margin: 10px 0 0; font-size: 14px; }
 
-/* The route: Sepolia on the left and QMS on the right, as everywhere on the site. */
+/* The route: the sending network on the left and the receiving one on the right, as everywhere on the site. */
+.passport { --from: var(--sepolia); --to: var(--qms); --toward-qms: to right; }
+.passport.pp-from-qms { --from: var(--qms); --to: var(--sepolia); --toward-qms: to left; }
 .pp-lane { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; margin-top: 12px; color: var(--muted); font-size: 13px; font-weight: 500; }
 .pp-lane .pp-end { display: flex; align-items: center; gap: 7px; }
 .pp-lane .pp-end::before { content: ""; width: 8px; height: 8px; border-radius: 50%; }
-.pp-lane .pp-sepolia-end::before { background: var(--sepolia); }
-.pp-lane .pp-qms-end { flex-direction: row-reverse; }
-.pp-lane .pp-qms-end::before { background: var(--qms); }
-.pp-lane .pp-track { position: relative; height: 2px; border-radius: 2px; background: linear-gradient(to right, color-mix(in oklab, var(--sepolia), transparent 55%), color-mix(in oklab, var(--qms), transparent 55%)); overflow: visible; }
+.pp-lane .pp-end:first-child::before { background: var(--from); }
+.pp-lane .pp-end:last-child { flex-direction: row-reverse; }
+.pp-lane .pp-end:last-child::before { background: var(--to); }
+.pp-lane .pp-track { position: relative; height: 2px; border-radius: 2px; background: linear-gradient(to right, color-mix(in oklab, var(--from), transparent 55%), color-mix(in oklab, var(--to), transparent 55%)); overflow: visible; }
 .pp-lane .pp-dot { position: absolute; top: 50%; left: 0; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: #fff; opacity: 0; }
-.pp-lane.pp-go.pp-from-sepolia .pp-dot { animation: pp-travel 1.3s cubic-bezier(0.45, 0, 0.2, 1) 0.1s both; }
-.pp-lane.pp-go.pp-from-qms .pp-dot { animation: pp-travel-back 1.3s cubic-bezier(0.45, 0, 0.2, 1) 0.1s both; }
+.pp-lane.pp-go .pp-dot { animation: pp-travel 1.3s cubic-bezier(0.45, 0, 0.2, 1) 0.1s both; }
 @keyframes pp-travel {
-  0% { left: 0; opacity: 0; background: var(--sepolia); }
+  0% { left: 0; opacity: 0; background: var(--from); }
   12% { opacity: 1; }
   88% { opacity: 1; }
-  100% { left: 100%; opacity: 0; background: var(--qms); }
-}
-@keyframes pp-travel-back {
-  0% { left: 100%; opacity: 0; background: var(--qms); }
-  12% { opacity: 1; }
-  88% { opacity: 1; }
-  100% { left: 0; opacity: 0; background: var(--sepolia); }
+  100% { left: 100%; opacity: 0; background: var(--to); }
 }
 
 /* The checks. */
@@ -57,7 +52,7 @@ main:has(.card.passport) { padding-top: 98px; }
 .pp-checks a:hover { color: var(--text); }
 
 /* Appears once, when every check has passed. */
-.pp-seal { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 8px 12px; border: 1px solid rgb(255 255 255 / 0.08); border-radius: 12px; background: linear-gradient(to right in oklab, color-mix(in oklab, #1e1938, var(--sepolia) 8%), color-mix(in oklab, #1e1938, var(--qms) 14%)); animation: pp-seal-in 0.45s cubic-bezier(0.2, 0.7, 0.2, 1.2) both; }
+.pp-seal { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 8px 12px; border: 1px solid rgb(255 255 255 / 0.08); border-radius: 12px; background: linear-gradient(var(--toward-qms) in oklab, color-mix(in oklab, #1e1938, var(--sepolia) 8%), color-mix(in oklab, #1e1938, var(--qms) 14%)); animation: pp-seal-in 0.45s cubic-bezier(0.2, 0.7, 0.2, 1.2) both; }
 .pp-seal svg { flex: none; width: 20px; height: 20px; }
 .pp-seal svg path:first-child { fill: color-mix(in oklab, var(--qms), transparent 75%); stroke: #b3a2ff; stroke-width: 1.4; stroke-linejoin: round; }
 .pp-seal .pp-seal-tick { fill: none; stroke: #fff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 12; stroke-dashoffset: 12; animation: pp-draw 0.4s ease-out 0.25s forwards; }

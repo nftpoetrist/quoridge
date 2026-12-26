@@ -1,12 +1,35 @@
-/* Moving between the bridge and the docs. The browser animates two pictures of the pages, using only
-   opacity and position, so it stays smooth while the next page starts. Browsers without this feature
-   simply open the page. The navbar and the strip are on both pages and stay where they are.
+/* Moving between the bridge and the docs. The two lie side by side, the docs on the right, and the view glides from one to
+   the other: both ends of the bridge's background fade into the color the docs stand on, so it is one wide surface. The
+   navbar and the strip are on both pages and stay where they are. The browser moves two pictures of the pages, using only
+   position and opacity, so it stays smooth while the next page starts. Browsers without this feature simply open the page.
    It is turned on in parts/transition.html. */
-.navbar { view-transition-name: navbar; }
-.strip { view-transition-name: strip; }
+/* The page that opens decides: 1 when it lies on the right of the one before, -1 on the left. docs.css says 1. */
+:root { --side: -1; }
+/* What is pressed meanwhile is handed on by press.ts. */
 ::view-transition { background: var(--bg); }
-::view-transition-group(*) { animation-duration: 320ms; animation-timing-function: cubic-bezier(0.2, 0.7, 0.2, 1); }
-::view-transition-old(root) { animation: page-out 140ms ease-in both; }
-::view-transition-new(root) { animation: page-in 320ms cubic-bezier(0.2, 0.7, 0.2, 1) 80ms both; }
-@keyframes page-out { to { opacity: 0; } }
-@keyframes page-in { from { opacity: 0; transform: translateY(10px); } }
+::view-transition-group(*) { animation-duration: 560ms; animation-timing-function: cubic-bezier(0.4, 0, 0.1, 1); }
+::view-transition-old(root), ::view-transition-new(root) { mix-blend-mode: normal; }
+/* Each in a line of its own: without the name in it the minifier turns the animation into "none". */
+::view-transition-old(root) { animation: page-out 560ms cubic-bezier(0.4, 0, 0.1, 1) both; }
+::view-transition-new(root) { animation: page-in 560ms cubic-bezier(0.4, 0, 0.1, 1) both; }
+@keyframes page-out { to { transform: translateX(calc(var(--side) * -100%)); } }
+@keyframes page-in { from { transform: translateX(calc(var(--side) * 100%)); } }
+
+/* The parts of the navbar change on their own, so that no words lie over others: the bar and the button at its end stay,
+   what is written on one page only goes first, and then the words of the other page come. A name may be there only once. */
+.strip { view-transition-name: strip; }
+.navbar { view-transition-name: navbar; }
+.navbar .wordmark { view-transition-name: wordmark; }
+.navbar .about-link { view-transition-name: about-link; }
+.navbar [href="/docs"] { view-transition-name: docs-link; }
+.navbar .faucets { view-transition-name: faucets; }
+.navbar .connect { view-transition-name: action; }
+.navbar .connect > span { display: inline-block; view-transition-name: action-label; }
+::view-transition-old(action), ::view-transition-new(action) { height: 100%; }
+::view-transition-old(action-label), ::view-transition-old(about-link), ::view-transition-old(docs-link), ::view-transition-old(faucets) { animation: words-out 180ms ease-out both; }
+::view-transition-new(action-label), ::view-transition-new(about-link), ::view-transition-new(docs-link), ::view-transition-new(faucets) { animation: words-in 300ms ease-out 200ms both; }
+@keyframes words-out { to { opacity: 0; } }
+@keyframes words-in { from { opacity: 0; } }
+/* On a phone the bridge shows only the logo. The name leaves before the buttons come, and docs.css lets it come after they have left. */
+::view-transition-old(wordmark), ::view-transition-new(wordmark), ::view-transition-old(action-label), ::view-transition-new(action-label) { width: auto; height: 100%; }
+::view-transition-old(wordmark), ::view-transition-new(wordmark) { animation-duration: 200ms; }

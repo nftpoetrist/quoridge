@@ -8,9 +8,11 @@ import { createRoot } from 'react-dom/client';
 import { useConnectors, WagmiProvider } from 'wagmi';
 import { About } from './about.tsx';
 import { fromDocs } from './arrival.ts';
-import { Bridge } from './bridge.tsx';
 import { Navbar } from './navbar.tsx';
+import { Panel } from './panel.tsx';
+import './press.ts';
 import { Followers } from './status.tsx';
+import { SwapFollowers } from './swap-status.tsx';
 import { config } from './wallet.ts';
 
 // The wallet windows use the colors and shapes of the bridge card. RainbowKit drops any value
@@ -49,7 +51,8 @@ function App() {
     <>
       <Navbar connect={connect} />
       <Followers />
-      <main><Bridge connect={connect} noWallet={missing && !connectors.length} /></main>
+      <SwapFollowers />
+      <main><Panel connect={connect} noWallet={missing && !connectors.length} /></main>
       {/* Below the bridge and its grid, see index.html. */}
       {createPortal(<About />, document.getElementById('about')!)}
     </>
