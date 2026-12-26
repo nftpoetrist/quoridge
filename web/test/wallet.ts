@@ -73,7 +73,8 @@ function answer(body: { method: string; id: number; params: any[] }, qms: boolea
 
 let failed = 0;
 const lines: string[] = [];
-const browser = await chromium.launch({ channel: 'chrome' });
+// Playwright turns off the memory for pages that were left; people have it.
+const browser = await chromium.launch({ channel: 'chrome', ignoreDefaultArgs: ['--disable-back-forward-cache'] });
 const server = spawn(process.execPath, [new URL('../serve.ts', import.meta.url).pathname.replaceAll('%20', ' ')], { env: { ...process.env, PORT: String(port) }, stdio: ['ignore', 'pipe', 'inherit'] });
 await new Promise((resolve) => server.stdout.once('data', resolve));
 
@@ -115,6 +116,8 @@ async function test(name: string, options: Options, run: (page: Page, is: (what:
   await context.close();
 }
 
+/** Not "load": a page that comes back from the browser's memory was loaded before. */
+const arrive = (page: Page, address: string | RegExp) => page.waitForURL(address, { waitUntil: 'commit' });
 const submit = (page: Page) => page.locator('.submit');
 const wait = (page: Page, text: string) => page.locator('.submit', { hasText: text }).waitFor();
 const note = (page: Page, text: string) => page.locator('#note', { hasText: text }).waitFor();
@@ -723,6 +726,8 @@ await Promise.all([
     await page.addInitScript(() => addEventListener('pagereveal', (event) => {
       (window as any).first = { animated: !!(event as any).viewTransition, ready: !!document.querySelector('.card, .prose'), navbar: !!document.querySelector('.navbar') };
     }));
+    await page.addInitScript(() => addEventListener('pagehide', () => { delete (window as any).first; })); // the page may come back
+    await page.reload();
     for (const [link, target] of [['Docs', '.prose'], ['Open bridge', '.card'], ['Docs', '.prose'], ['Open bridge', '.card']] as const) {
       await page.getByRole('link', { name: link, exact: true }).click();
       await page.locator(target).waitFor();
@@ -748,6 +753,8 @@ await Promise.all([
       };
       for (const move of moves) move.play();
     }));
+    await page.addInitScript(() => addEventListener('pagehide', () => { delete (window as any).middle; }));
+    await page.reload();
     const middle = async () => { const found = await (await page.waitForFunction(() => (window as any).middle)).jsonValue(); await stillness(page); return found; };
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 800 });
@@ -755,29 +762,99 @@ await Promise.all([
         ['to the docs', () => page.getByRole('link', { name: 'Docs', exact: true }).click(), 1],
         ['back', () => page.getByRole('link', { name: 'Open bridge' }).click(), -1],
         ['to the docs again', () => page.getByRole('link', { name: 'Docs', exact: true }).click(), 1],
-        ['with the back button', () => page.goBack(), -1],
+        ['with the back button', () => page.goBack({ waitUntil: 'commit' }), -1],
       ] as const) {
         await act();
-        await page.waitForURL(side === 1 ? /docs/ : /4190\/$/);
+        await arrive(page, side === 1 ? /docs/ : /4190\/$/);
         const m = await middle();
         // The two pictures are one surface: always exactly one width apart, with the docs on the right.
         is(`${name} at ${width}: ${JSON.stringify(m)}`, Math.abs(m.new - m.old - side) < 0.01 && m.old * side < -0.1 && m.old * side > -0.9 && m.gone < 0.01 && m.to_come < 0.01 && Math.abs(m.bar) < 0.01);
       }
     }
     await page.setViewportSize({ width: 1280, height: 800 });
-    // Pressed while the page still glides, a button works.
     await page.getByRole('link', { name: 'Docs', exact: true }).click();
-    await page.waitForURL(/docs/);
-    await page.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
-    const { x, y } = await page.locator('.contents a[href="#trust"]').evaluate((e) => { const box = e.getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; });
-    await page.mouse.click(x, y);
-    is('a press goes nowhere while the page glides', await page.waitForURL(/#trust$/, { timeout: 1500 }).then(() => true, () => false));
+    await arrive(page, /docs/);
     // Without motion the page simply opens.
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.evaluate(() => { delete (window as any).middle; });
     await page.getByRole('link', { name: 'Open bridge' }).click();
     await page.locator('.card').waitFor();
     is('it glides with reduced motion', await page.evaluate(() => (window as any).middle === undefined));
+  }),
+  test('the bridge and the docs open again as they were left, from the memory of the browser', {}, async (page, is) => {
+    await connect(page);
+    await balance(page, 'Balance 1.23456');
+    await page.fill('#amount', '1.2');
+    await page.evaluate(() => { (window as any).same = 'bridge'; });
+    const docs = page.getByRole('link', { name: 'Docs', exact: true }), bridge = page.locator('.navbar .connect');
+    await docs.click();
+    await arrive(page, /docs$/);
+    await page.evaluate(() => { (window as any).same = 'docs'; });
+    const same = () => page.evaluate(() => (window as any).same);
+    let asked = 0;
+    page.on('request', (request) => { if (!request.url().startsWith(url)) asked++; });
+    await bridge.click();
+    await arrive(page, url);
+    is('the bridge was loaded anew', (await same()) === 'bridge');
+    is('the amount is gone', (await page.inputValue('#amount')) === '1.2');
+    is('the wallet is gone', await page.locator('.navbar .account').isVisible());
+    await page.waitForTimeout(1500);
+    is('the balances are not read again', asked > 0);
+    // From About the button leads to the bridge, not back to where About was being read.
+    await page.evaluate(() => scrollTo({ top: 1500, behavior: 'instant' }));
+    await docs.click();
+    await arrive(page, /docs$/);
+    is('the docs were loaded anew', (await same()) === 'docs');
+    await bridge.click();
+    await arrive(page, url);
+    is('the bridge does not open at its beginning', await page.waitForFunction(() => scrollY === 0, undefined, { timeout: 1500 }).then(() => true, () => false));
+    // Links to a part keep their meaning: the Swap tile at the end of the docs opens Swap, the Bridge tile the bridge.
+    await docs.click();
+    await arrive(page, /docs$/);
+    await page.locator('.ends a', { hasText: 'Swap' }).click();
+    await page.locator('.end.left', { hasText: 'You pay' }).waitFor();
+    await docs.click();
+    await arrive(page, /docs$/);
+    await page.locator('.ends a', { hasText: 'Bridge' }).click();
+    await page.locator('.end.left', { hasText: 'From' }).waitFor();
+    // A new tab stays a new tab.
+    const [tab] = await Promise.all([page.context().waitForEvent('page'), docs.click({ modifiers: ['ControlOrMeta'] })]);
+    is('a new tab changed this one', page.url() === url);
+    await tab.close();
+  }),
+  test('no press is lost while the pages change, whenever the button is let go', {}, async (page, is) => {
+    // Early, in the middle, and pressed before the end of the glide but let go after it.
+    for (const [wait, hold] of [[0, 90], [250, 90], [470, 140], [540, 140]] as const) {
+      await page.goto(`${url}docs`);
+      await page.locator('.navbar .connect').click();
+      await arrive(page, url);
+      await page.waitForFunction(() => document.getAnimations().some((move) => (move.effect as KeyframeEffect).pseudoElement?.startsWith('::view-transition')));
+      const box = (await page.locator('.faucets button').boundingBox())!;
+      await page.waitForTimeout(wait);
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.waitForTimeout(hold);
+      await page.mouse.up();
+      is(`Faucet does not open, pressed ${wait} ms after the start for ${hold} ms`, await page.locator('.faucets button[aria-expanded="true"]').waitFor({ timeout: 1500 }).then(() => true, () => false));
+      await page.keyboard.press('Escape'); // or it is still open when the page comes back
+    }
+    // The other way, in the first frame of docs that were never open before, and of docs that come from the memory.
+    for (const from of ['anew', 'from the memory']) {
+      if (from === 'anew') await page.goto(url);
+      else { await page.locator('.navbar .connect').click(); await arrive(page, url); }
+      await page.getByRole('link', { name: 'Docs', exact: true }).click();
+      await arrive(page, /docs$/);
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
+      const { x, y } = await page.locator('.contents a[href="#trust"]').evaluate((e) => { const box = e.getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; });
+      await page.mouse.click(x, y);
+      is(`a press goes nowhere while the docs glide in ${from}`, await page.waitForURL(/#trust$/, { timeout: 1500, waitUntil: 'commit' }).then(() => true, () => false));
+      await page.evaluate(() => { history.replaceState(null, '', '/docs'); scrollTo({ top: 0, behavior: 'instant' }); });
+    }
+    // Held down on nothing, the page stays as it is.
+    await page.goto(url);
+    await stillness(page);
+    await page.mouse.click(20, 300);
+    is('a press beside the card did something', page.url() === url && !await page.locator('.faucets button[aria-expanded="true"]').count());
   }),
   test('the docs open from the navbar, and every entry leads to its section', {}, async (page, is, context) => {
     await page.getByRole('link', { name: 'Docs', exact: true }).click();

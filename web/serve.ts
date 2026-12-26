@@ -43,6 +43,7 @@ function send(res: ServerResponse, status: number, type: string, path: string, b
     // Other sites cannot put this page in a frame and trick someone into clicking. The rest of
     // the policy is inside the page, see vite.config.ts.
     "content-security-policy": "frame-ancestors 'none'",
-    "referrer-policy": "no-referrer",
+    // Other sites learn nothing. "no-referrer" would also hide our own history from src/visit.ts.
+    "referrer-policy": "same-origin",
   }).end(body);
 }

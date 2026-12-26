@@ -11,6 +11,7 @@ import { fromDocs } from './arrival.ts';
 import { Navbar } from './navbar.tsx';
 import { Panel } from './panel.tsx';
 import './press.ts';
+import './visit.ts';
 import { Followers } from './status.tsx';
 import { SwapFollowers } from './swap-status.tsx';
 import { config } from './wallet.ts';

@@ -66,8 +66,13 @@ export const pages: Plugin = {
   },
 };
 
-/** Goes after the main script, which it looks up. Vite would move or bundle it if it were in index.html. */
+/**
+ * Scripts the first frame waits for, so that a press works as soon as something can be seen. The one of the docs is small.
+ * The bridge's early.js decides whether to wait; it goes after the main script, which it looks up. Vite would move or bundle
+ * it, and drops `blocking`, if they were in the pages themselves.
+ */
 export const early: Plugin = {
   name: 'early',
-  transformIndexHtml: { order: 'post', handler: (html, { path }) => (path === '/index.html' ? html.replace('</head>', '  <script src="/early.js"></script>\n</head>') : html) },
+  transformIndexHtml: { order: 'post', handler: (html, { path }) => (path === '/index.html' ? html.replace('</head>', '  <script src="/early.js"></script>\n</head>')
+    : path === '/docs.html' ? html.replace('<script type="module" crossorigin', '<script type="module" blocking="render" crossorigin') : html) },
 };

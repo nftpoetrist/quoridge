@@ -210,6 +210,14 @@ document.documentElement.addEventListener("pointerleave", () => {
   pointer = null;
   wake();
 });
+// A page the browser had kept in its memory: the pointer has moved on since, and the opening is over.
+addEventListener("pageshow", ({ persisted }) => {
+  if (!persisted) return;
+  pointer = null;
+  opening = OPENING_MS;
+  for (const tile of tiles) tile.level = 0;
+  tilesCtx.clearRect(0, 0, width, height);
+});
 reducedMotion.addEventListener("change", () => { width = 0; layout(); });
 
 new ResizeObserver(layout).observe(stage); // also fires once on start

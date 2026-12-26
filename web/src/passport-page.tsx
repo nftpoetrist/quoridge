@@ -7,6 +7,7 @@ import { other } from './chains.ts';
 import { glide } from './glide.ts';
 import { Passport } from './passport.tsx';
 import './press.ts';
+import './visit.ts';
 
 const query = new URLSearchParams(location.search);
 const from = query.get('from') === 'qms' ? 'qms' : query.get('from') === 'sepolia' ? 'sepolia' : undefined;

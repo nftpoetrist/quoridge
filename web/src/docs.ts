@@ -1,5 +1,6 @@
 // Marks the section being read in the contents and moves the point on their line there, and copies addresses. The page works without it.
 import './press.ts';
+import './visit.ts';
 
 const links = [...document.querySelectorAll<HTMLAnchorElement>('.contents a')];
 const sections = links.map((link) => document.getElementById(link.hash.slice(1))!);
