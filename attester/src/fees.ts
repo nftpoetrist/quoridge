@@ -116,6 +116,7 @@ export function sender(rpcUrl: string, account: PrivateKeyAccount | Address) {
   }
   return {
     client,
+    send,
     call: (to: Address, functionName: string, args: unknown[], value?: bigint) =>
       send({ to, data: encodeFunctionData({ abi: feeAbi, functionName, args } as any), value }, functionName),
     deploy: async (data: Hex, label: string) => {

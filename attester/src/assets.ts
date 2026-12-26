@@ -10,7 +10,10 @@ export interface Asset {
   /** The token minted on the other chain. */
   name: string;
   symbol: string;
-  /** Whole tokens per direction. The contract refills it evenly over 24 hours. */
+  /**
+   * Whole tokens per direction. The contract refills it evenly over 24 hours.
+   * After a change here, `scripts/testnet.sh limits` sets it on the deployed contracts.
+   */
   dailyLimit: bigint;
   /**
    * Also apply the limit when sending. Without it, an amount above the whole limit is locked
@@ -21,7 +24,7 @@ export interface Asset {
 
 export const assets = {
   tUSD: { home: 0, native: false, name: 'Quoridge Test USD', symbol: 'qtUSD', dailyLimit: 10_000n, limitOnSend: false },
-  ETH: { home: 0, native: true, name: 'Quoridge Sepolia ETH', symbol: 'qETH', dailyLimit: 5n, limitOnSend: true },
+  ETH: { home: 0, native: true, name: 'Quoridge Sepolia ETH', symbol: 'qETH', dailyLimit: 1_000n, limitOnSend: true },
   QMS: { home: 1, native: true, name: 'Quoridge QMS', symbol: 'qQMS', dailyLimit: 500n, limitOnSend: true },
 } satisfies Record<string, Asset>;
 

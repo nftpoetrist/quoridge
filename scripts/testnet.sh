@@ -49,20 +49,27 @@ wait_running() {
   tail -5 "$LOG" >&2; exit 1
 }
 
+# Runs one script with the deployer's key. The password is asked here; the key is only passed on in memory, never shown or stored.
+with_key() {
+  HYP_KEY="$("$CAST" wallet decrypt-keystore $ACCOUNT | grep -oE '0x[0-9a-fA-F]{64}')" || {
+    echo "Could not open the '$ACCOUNT' wallet. Create it with: $CAST wallet import $ACCOUNT --interactive" >&2; exit 1; }
+  export HYP_KEY
+  ts "$@"
+  unset HYP_KEY
+}
+
 case "${1:-}" in
   keys) ts keys ;;
   deploy)
     ts keys > /dev/null
     (cd contracts && "$FORGE" build --silent)
-    # The password is asked here; the key is only passed on in memory, never shown or stored.
-    HYP_KEY="$("$CAST" wallet decrypt-keystore $ACCOUNT | grep -oE '0x[0-9a-fA-F]{64}')" || {
-      echo "Could not open the '$ACCOUNT' wallet. Create it with: $CAST wallet import $ACCOUNT --interactive" >&2; exit 1; }
-    export HYP_KEY
-    ts deploy
-    unset HYP_KEY
+    with_key deploy
     ts check
     if outdated; then echo "$RESTART"
     elif ! running; then echo "The services are stopped. Start them with: $0 start"; fi ;;
+  limits)
+    # Without a key it only shows the plan, and ends here when there is nothing to change.
+    if ts limits --plan; then with_key limits; ts check; else [ $? -eq 3 ]; fi ;;
   check) ts check ;;
   start)
     if running; then echo "Already running (process $(cat "$RUN/pid"))"; exit 0; fi
@@ -107,5 +114,5 @@ case "${1:-}" in
     fi
     tail -5 "$LOG" 2> /dev/null || true ;;
   transfer) ts transfer "${@:2}" ;;
-  *) echo "Usage: $0 keys | deploy | check | start | stop | status | always-on | always-off | transfer [tUSD|ETH|QMS] [there] [back]" >&2; exit 1 ;;
+  *) echo "Usage: $0 keys | deploy | limits | check | start | stop | status | always-on | always-off | transfer [tUSD|ETH|QMS] [there] [back]" >&2; exit 1 ;;
 esac

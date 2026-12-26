@@ -26,7 +26,7 @@ export const chains = {
     // Three providers, so that one lying or broken RPC can neither forge nor stop a transfer.
     rpcUrls: override('sepolia') ?? ['https://ethereum-sepolia-rpc.publicnode.com', 'https://sepolia.drpc.org', 'https://sepolia.gateway.tenderly.co'],
     // About 96 seconds instead of the ~16 minutes of full finality. A deeper reorg could leave
-    // minted tokens without collateral; the rate limit caps that. Use 'finalized' for real value.
+    // minted tokens without collateral, up to the daily limit. Use 'finalized' for real value.
     finality: 8 as 'finalized' | number,
   },
   qmstestnet: {
