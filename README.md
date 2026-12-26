@@ -2,6 +2,8 @@
 
 A test bridge between Sepolia and QMS Testnet. A transfer is delivered only after it has been signed in both ECDSA and ML-DSA-44, the post-quantum scheme that is also one half of QMS finality.
 
+**Site:** https://quoridge.xyz · **Film:** [a first transfer in one minute](video/launch/quoridge-first-transfer.mp4), made from two real testnet transfers ([what is real in it](video/launch/README.md#what-is-real-in-it))
+
 ![The bridge page with SepoliaETH on the left and qETH on the right](docs/bridge.png)
 
 **For testnets only.** Nothing here has been audited, and the ML-DSA-44 verifier is research code. Do not use it with real assets.
@@ -19,13 +21,16 @@ An asset is locked on its own chain and the same amount is minted on the other o
 
 The sender pays two fees, both in the coin of the chain they send from: the network fee of their own transaction and a delivery fee for the delivery on the other chain. The delivery fee goes through Hyperlane's Interchain Gas Paymaster at a fixed rate of 1 SepoliaETH = 1 QMS, and the relayer only delivers transfers that paid it.
 
-All 42 transfers made on the two testnets from 20 to 22 December 2026 were delivered. A transfer takes about two minutes to QMS Testnet and 30 seconds to two minutes back to Sepolia.
+The same page can also swap QMS, USDC, USDT, WETH and WBTC on QMS Testnet. A swap goes from the wallet straight to the pools of [Qwap](https://testnet.qwap.xyz), an exchange that runs there; the bridge, its signatures and its limits have no part in it. See [Swap](docs/SWAP.md).
+
+All 82 transfers made on the two testnets from 20 December to 26 December 2026, 02:00 UTC, were delivered. A transfer takes about two minutes to QMS Testnet and 30 seconds to two minutes back to Sepolia. It takes longer while QMS Testnet is not producing blocks, while the daily limit is used up, or while the services are offline.
 
 ## Documentation
 
 - The site's own docs, at `/docs`: use, design, trust model, known limits, contracts and measurements
 - [Architecture](docs/ARCHITECTURE.md): design decisions, measurements and open questions
 - [Security](SECURITY.md): what is in place, what is missing and how to report a problem
+- [Swap](docs/SWAP.md): how swaps work, what was measured and what stays risky
 - [QMS Network notes](docs/QMS-NETWORK.md)
 
 ## Repository
@@ -37,6 +42,7 @@ All 42 transfers made on the two testnets from 20 to 22 December 2026 were deliv
 | `hyperlane/` | Network and bridge settings for Hyperlane |
 | `web/` | The site and its docs |
 | `scripts/` | Local chains, deployment and services |
+| `video/launch/` | The one-minute film and the code that makes it |
 
 ## Try it locally
 
@@ -54,6 +60,7 @@ node attester/test/agents-e2e.ts <folder>  # optional: with the official Hyperla
 scripts/local-chains.sh stop
 
 (cd contracts && forge test)    # contract tests
+node attester/test/limits.ts     # changes the daily limits on forks of the real networks, then uses and attacks them
 node attester/test/live-gas.ts  # gas simulation on the real testnets, no wallet needed
 ```
 
@@ -66,23 +73,25 @@ Check out the `agents-v4.0.0` tag of the Hyperlane repo, apply the two patches i
 ## Site
 
 ```bash
-(cd attester && npm ci) && (cd web && npm ci --ignore-scripts)
+(cd hyperlane && npm ci) && (cd attester && npm ci) && (cd web && npm ci --ignore-scripts)
 (cd web && npm run build)   # type check and build into web/dist
 node web/serve.ts           # http://localhost:4173, reachable from this computer only
-(cd web && npm test)        # needs Chrome and a build; fake wallet, no real network
+(cd web && npm test)        # needs Chrome and a build; fake wallet, no real network; ONLY='part of a name' runs single tests
 (cd web && npm run test:transfer)  # also needs Foundry and the deployment; sends on local forks only
+(cd web && npm run test:swap)      # needs Foundry; swaps on local forks of QMS Testnet only, against Qwap's real contracts
 (cd web && npm run dev)     # while developing: http://localhost:4174
 ```
 
-The site is hosted on Cloudflare Pages at https://quoridge.pages.dev. A new version goes up from a build with `npx wrangler@4.177.0 pages deploy web/dist --project-name quoridge --branch main`; `web/public/_headers` gives it the same headers as `serve.ts`.
+The site is hosted on Cloudflare Pages at https://quoridge.xyz (also https://quoridge.pages.dev, which some networks block). A push to GitHub does not change it: a new version goes up from a build with `npx wrangler@4.177.0 pages deploy web/dist --project-name quoridge --branch main`; `web/public/_headers` gives it the same headers as `serve.ts`.
 
-The site sends SepoliaETH (as qETH) and QMS (as qQMS) between the two networks and back, and follows each transfer. Once a transfer arrives, its transfer passport checks its signatures again in the browser; `/passport` shows it for anyone with the link. It needs the deployment in `.local/testnet`. The font is Instrument Sans (SIL OFL 1.1, `web/public/fonts/LICENSE.txt`).
+The site sends SepoliaETH (as qETH) and QMS (as qQMS) between the two networks and back, and follows each transfer. It also swaps on QMS Testnet (`/#swap`). Once a transfer arrives, its transfer passport checks its signatures again in the browser; `/passport` shows it for anyone with the link. The moving pictures in About are drawn live on a canvas (`web/src/scenes.ts`), only while they are on the screen, and stand still for people who asked for less motion. The site needs the deployment in `.local/testnet`. The font is Instrument Sans (SIL OFL 1.1, `web/public/fonts/LICENSE.txt`).
 
 ## Real testnets
 
 ```bash
 node attester/test/testnet-rehearsal.ts [folder]  # full rehearsal on forks, sends no real transactions
 scripts/testnet.sh deploy    # shows the plan, asks for approval, deploys and checks
+scripts/testnet.sh limits    # sets the daily limits of assets.ts on the deployed contracts, after a plan and approval
 scripts/testnet.sh start     # services; also: status, transfer [asset], stop, check
 scripts/testnet.sh always-on # macOS: start at login and after a crash; undo with always-off
 ```

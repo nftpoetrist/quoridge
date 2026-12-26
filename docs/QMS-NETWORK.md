@@ -51,7 +51,7 @@ Checks made for block 169254:
 - Source: https://qms.finance/news/testnet-2-post-quantum-security-and-the-road-to-mainnet
 
 ## Exchange on QMS Testnet
-Seen in the explorer on 20 December 2026: many pool tokens named "Qwap LP" (`QWAP-LP`), the most used one with about 123,000 holders, and Wrapped QMS (`WQMS`) with about 26,000. The QMS docs do not mention Qwap. Who runs it, its contracts and the size of its pools were not checked; do that before using it.
+Seen in the explorer on 20 December 2026: many pool tokens named "Qwap LP" (`QWAP-LP`), the most used one with about 123,000 holders, and Wrapped QMS (`WQMS`) with about 26,000. The QMS docs do not mention Qwap; their news page recommends it. Its contracts and pools were checked on 25 December 2026, see `SWAP.md`. Who runs it is still not known.
 
 ## Unverified (shared summary)
 PQ smart accounts Q1 2027 · Builder Program Cohort 2 closes 31 December 2026 (no date on the page) · X: https://x.com/QMSNetwork
